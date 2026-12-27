@@ -4,6 +4,7 @@ import * as T from 'three';
 import {mountController} from './ride.js';
 import {makeLaugh} from './laugh-pose.js';
 import {kickPose} from './kick-pose.js';
+import {SIT_METRICS,applyFrogSit,sitBlink,sitWeightOf} from './sit-pose.js';
 import {tailor} from './uniform.js';
 import profileConfig from './player.json';
 const {sin,cos,PI}=Math, V=T.Vector3, C=T.Color;
@@ -184,40 +185,43 @@ export function createFrog(compact=false){
  let laugh;
  const mount=mountController(root,compact);
  root.rotation.order='YXZ';
- function pose(phase,walk,run,air,velocity,squash,blink=0,laughTime=-1,kick=null,ride=null){
+ function pose(phase,walk,run,air,velocity,squash,blink=0,laughTime=-1,kick=null,ride=null,sit=null){
+    const sitW=sitWeightOf(sit),activeRide=sitW>0?null:ride,stand=1-sitW;
+    const w=walk*stand,r=run*stand,sq=squash*stand,inAir=sitW>0?false:air;
     const cycle=sin(phase),lift=Math.abs(cycle);
-    const hop=air?1:0;
-    const bob=walk*(.006+.018*lift)+hop*.023-squash*.04;
-    body.position.y=.315+bob;
-    body.rotation.set(walk*(.043+run*.13)+hop*.08,.08*cycle*walk,-.045*cycle*walk);
-    body.scale.set(1+squash*.042,1-squash*.087+hop*.018,1+squash*.042);
-    for(const o of eyes)o.scale.y=1-.93*blink;
+    const hop=inAir?1:0;
+    const bob=w*(.006+.018*lift)+hop*.023-sq*.04;
+    body.position.set(0,.315+bob,0);
+    body.rotation.set(w*(.043+r*.13)+hop*.08,.08*cycle*w,-.045*cycle*w);
+    body.scale.set(1+sq*.042,1-sq*.087+hop*.018,1+sq*.042);
+    const effBlink=sitW>0?Math.max(blink,sitBlink(sit)):blink;
+    for(const o of eyes)o.scale.y=1-.93*effBlink;
     for(const {s,leg,knee,ankle,arm,wrist} of limbs){
-       const beat=cycle*s,stride=beat*walk;
+       const beat=cycle*s,stride=beat*w;
        leg.scale.y=1;
-       const passing=Math.max(0,s*cos(phase))*walk;
-       const swing=(.47+.28*run)*stride;
-       const flex=air?.78+.16*s:passing*(.47+.52*run)+squash*.45;
-       leg.rotation.x=air?-.34+.29*s:-swing-.44*flex;
-       leg.rotation.z=s*(air?.30:.018);
+       const passing=Math.max(0,s*cos(phase))*w;
+       const swing=(.47+.28*r)*stride;
+       const flex=inAir?.78+.16*s:passing*(.47+.52*r)+sq*.45;
+       leg.rotation.set(inAir?-.34+.29*s:-swing-.44*flex,0,s*(inAir?.30:.018));
        knee.rotation.x=flex;
-       ankle.rotation.x=air?.20:swing-.56*flex+.24*passing;
+       ankle.rotation.x=inAir?.20:swing-.56*flex+.24*passing;
        // Match the rest-pose sole to the ground at stance, and flex the knee
        // during the return stroke. The jump translation belongs to the motor.
        const a=leg.rotation.x,b=a+flex;
        const extension=.127*cos(a)+.020*sin(a)+.121*cos(b)-.013*sin(b);
-       leg.position.y=.044+extension+.049*passing+(air?.025:0);
-       arm.rotation.x=-.012+stride*(.43+run*.26)+hop*(.12-velocity*.041);
-       arm.rotation.z=s*(.07+Math.abs(stride)*.12+hop*(.94+.23*Math.max(0,velocity/profileConfig.jumpSpeed)));
-       wrist.rotation.x=beat*.17*walk
+       leg.position.set(s*.106,.044+extension+.049*passing+(inAir?.025:0),-.014);
+       arm.rotation.set(-.012+stride*(.43+r*.26)+hop*(.12-velocity*.041),0,
+          s*(.07+Math.abs(stride)*.12+hop*(.94+.23*Math.max(0,velocity/profileConfig.jumpSpeed))));
+       wrist.rotation.x=beat*.17*w
     }
     if(laughTime>=0&&!laugh)laugh=makeLaugh(root,compact);
     laugh?.(laughTime)
-    if(kick&&laughTime<0&&!ride)kickPose(body,limbs,kick);
-    const bird=mount(ride);
-    root.rotation.x=ride?.pitch||0;root.rotation.z=ride?.bank||0;
-    if(!ride)return;
-    const speed=ride.speed,hover=.015*sin(ride.time*3.1);
+    if(kick&&laughTime<0&&!activeRide&&sitW<=0)kickPose(body,limbs,kick);
+    const bird=mount(activeRide);
+    root.rotation.x=activeRide?.pitch||0;root.rotation.z=activeRide?.bank||0;
+    if(sitW>0){applyFrogSit(body,limbs,sit,laughTime>=0);return}
+    if(!activeRide)return;
+    const speed=activeRide.speed,hover=.015*sin(activeRide.time*3.1);
     body.position.y=.328+hover;body.rotation.set(bird?.13+.17*speed:.17+.25*speed,0,0);
     body.scale.setScalar(1);
     for(const {s,leg,knee,ankle,arm,wrist} of limbs){
@@ -278,5 +282,5 @@ export function createFrog(compact=false){
     dress?.(outfit)
  }
  const crown=compact?null:add(torso,new T.Group(),'Crown',0,.979,.062);
- return {root,pose,light,tint,crown}
+ return {root,pose,light,tint,crown,character:'frog',sitMetrics:SIT_METRICS.frog}
 }

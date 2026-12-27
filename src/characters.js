@@ -4,6 +4,7 @@ import {sharedMount} from './ride.js';
 import config from './characters.json';
 import {createFrog} from './frog.js';
 import {createNiulai} from './niulai.js';
+import {getSitMetrics} from './sit-pose.js';
 import {isUniformTexture} from './uniform.js';
 
 const models={frog:createFrog,niulai:createNiulai};
@@ -58,6 +59,8 @@ export function createAvatar(compact=false,initial=defaultCharacter){
        model.tint(color,kit)
     },
     pose(...args){model.pose(...args)},
-    light(value){night=value;model.light(value)}
+    light(value){night=value;model.light(value)},
+    get character(){return selected},
+    get sitMetrics(){return getSitMetrics(selected)}
  }
 }

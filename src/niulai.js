@@ -5,6 +5,7 @@ import {addFace} from './niulai-face.js';
 import {callTime,vowel} from './niulai-call.js';
 import {coatTexture,combCoat,fuzz,grid,height,loft,profile,smooth} from './niulai-mesh.js';
 import {kickPose} from './kick-pose.js';
+import {SIT_METRICS,applyNiulaiSit,sitBlink,sitWeightOf} from './sit-pose.js';
 import {cutShirt,sleeveUV,trouserUV,uniformTexture} from './uniform.js';
 
 const {abs,cos,max,PI,sin}=Math;
@@ -247,12 +248,13 @@ export function createNiulai(compact=false){
  }
 
  const mount=mountController(root,compact,-.053);
- function pose(phase,walk,run,air,velocity,squash,blink=0,voiceTime=-1,kick=null,ride=null){
-    root.rotation.set(ride?.pitch||0,0,ride?.bank||0);
-    const bird=mount(ride);
-    if(ride){
-       const {speed,time}=ride,bob=.015*sin(time*3.1),lean=.19+.26*speed;
-       body.position.y=.336+bob;
+ function pose(phase,walk,run,air,velocity,squash,blink=0,voiceTime=-1,kick=null,ride=null,sit=null){
+    const sitW=sitWeightOf(sit),activeRide=sitW>0?null:ride;
+    root.rotation.set(activeRide?.pitch||0,0,activeRide?.bank||0);
+    const bird=mount(activeRide);
+    if(activeRide){
+       const {speed,time}=activeRide,bob=.015*sin(time*3.1),lean=.19+.26*speed;
+       body.position.set(0,.336+bob,0);
        body.rotation.set(lean,0,0);
        body.scale.setScalar(1);
        head.rotation.set(-lean*.78,0,0);
@@ -261,7 +263,7 @@ export function createNiulai(compact=false){
        // as the torso leans forward and the shoulders move towards the tip.
        for(const {s,leg,knee,ankle,arm,wrist} of limbs){
           leg.scale.y=1;
-          leg.position.y=.309+bob;
+          leg.position.set(113/height,.309+bob,-11/height);
           leg.rotation.set(bird?-1.02+.13*speed:-.92+.24*speed,0,s*(bird?.84:.39));
           knee.rotation.x=1.52+.19*speed;
           ankle.rotation.set(.12+.18*speed,s*.13,0);
@@ -270,34 +272,35 @@ export function createNiulai(compact=false){
        }
        return
     }
-    const cycle=sin(phase),stride=cycle*walk,hop=Number(air);
+    const stand=1-sitW,w=walk*stand,r=run*stand,sq=squash*stand;
+    const cycle=sin(phase),stride=cycle*w,hop=sitW>0?0:Number(air);
     const calling=voiceTime>=0,t=calling?callTime(voiceTime):0;
     const reach=smooth(0,.26,t)*(1-smooth(4.02,4.43,t));
     const open=vowel(t)*(.95+.05*sin(21*t));
-    body.position.y=.315+.019*abs(stride)+.02*hop-.043*squash-.008*(reach-open);
-    body.rotation.set(walk*(.04+.14*run)-.065*open,.085*stride,-.047*stride);
-    body.scale.set(1+.035*squash,1-.08*squash,1+.035*squash);
-    head.rotation.set(-walk*(.03+.10*run)-.07*reach-.14*open,-.062*stride,.02*stride+.035*reach*sin(2*t));
-    expression(blink,open,reach);
+    body.position.set(0,.315+.019*abs(stride)+.02*hop-.043*sq-.008*(reach-open),0);
+    body.rotation.set(w*(.04+.14*r)-.065*open,.085*stride,-.047*stride);
+    body.scale.set(1+.035*sq,1-.08*sq,1+.035*sq);
+    head.rotation.set(-w*(.03+.10*r)-.07*reach-.14*open,-.062*stride,.02*stride+.035*reach*sin(2*t));
+    expression(sitW>0?max(blink,sitBlink(sit)):blink,open,reach);
     for(const {s,leg,knee,ankle,arm,wrist} of limbs){
-       const passing=max(0,s*cos(phase))*walk;
-       const swing=s*stride*(.5+.24*run),flex=air?.76+.21*s:passing*(.53+.45*run)+squash*.5+.07*(reach-open);
-       const angle=air?-.39+.26*s:-swing-.48*flex;
+       const passing=max(0,s*cos(phase))*w;
+       const swing=s*stride*(.5+.24*r),flex=hop?.76+.21*s:passing*(.53+.45*r)+sq*.5+.07*(reach-open);
+       const angle=hop?-.39+.26*s:-swing-.48*flex;
        leg.scale.y=1;
        leg.rotation.set(angle,0,0);
        knee.rotation.x=flex;
        ankle.rotation.set(-angle-flex+.20*passing,.085,0);
        const extension=.127*cos(angle)+.121*cos(angle+flex)+(18*sin(angle)-12*sin(angle+flex))/height;
-       leg.position.y=.044+extension+.055*passing+.03*hop;
-       arm.rotation.set(s*stride*(.56+.21*run)+hop*(.1-velocity*.052)-1.84*reach-.13*open,
+       leg.position.set(113/height,.044+extension+.055*passing+.03*hop,-11/height);
+       arm.rotation.set(s*stride*(.56+.21*r)+hop*(.1-velocity*.052)-1.84*reach-.13*open,
           0,s*(-.21+.16*abs(stride)+hop*1.32-.39*reach));
-       wrist.rotation.x=.19*s*stride-.64*reach;
-       wrist.rotation.z=-s*(.12+.28*reach)
+       wrist.rotation.set(.19*s*stride-.64*reach,0,-s*(.12+.28*reach))
     }
+    if(sitW>0){applyNiulaiSit(body,head,limbs,sit,reach);return}
     if(kick&&!calling)kickPose(body,limbs,kick)
  }
  tint(0xff813b,'');light(false);pose(0,0,0,false,0,0);
  const crown=compact?null:joint(head,0,373,-18);
  if(crown)crown.scale.setScalar(1.13);
- return {root,pose,light,tint,crown}
+ return {root,pose,light,tint,crown,character:'niulai',sitMetrics:SIT_METRICS.niulai}
 }
