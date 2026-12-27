@@ -70,6 +70,7 @@ export function createSeatIndex(catalog=seatsCatalog){
           yawOffset:Number.isFinite(rs.yawOffset)?rs.yawOffset:slotYaw-yaw,
           seatHeight:slotPos[1],
           hasBackrest,
+          rearEntry:seat.type==='theater'&&rs.standPosition?.[2]<slotPos[2],
           standPosition:Array.isArray(rs.standPosition)&&rs.standPosition.length>=3?rs.standPosition.slice(0,3):null,
           standOffset:Array.isArray(rs.standOffset)&&rs.standOffset.length>=3?rs.standOffset.slice(0,3):null,
           seat
@@ -111,6 +112,7 @@ export function createSeatIndex(catalog=seatsCatalog){
        yaw:slot.yaw,
        seatHeight:slot.seatHeight,
        hasBackrest:slot.hasBackrest,
+       rearEntry:slot.rearEntry,
        seat:slot.seat
     }
  }
@@ -297,16 +299,19 @@ export function createSeats({
              touchBtn.setAttribute('aria-label','座位已满')
           }
        }else{
+          const caption=candidateSeat.type==='theater'
+             ? '坐下 · '+candidateSeat.area+(candidateSlot.id+1)+'座' : '坐下';
           if(promptBtn){
              promptBtn.hidden=false;promptBtn.disabled=false;
              promptBtn.innerHTML='<kbd>G</kbd><span>坐下</span>';
-             promptBtn.setAttribute('aria-label','坐下 (G)')
+             promptBtn.querySelector('span').textContent=caption;
+             promptBtn.setAttribute('aria-label',caption+' (G)')
           }
           if(touchBtn){
              touchBtn.hidden=false;touchBtn.disabled=false;
              const label=touchBtn.querySelector('span');
              if(label)label.textContent='坐下';
-             touchBtn.setAttribute('aria-label','坐下')
+             touchBtn.setAttribute('aria-label',caption)
           }
        }
     }else{
@@ -367,14 +372,18 @@ export function createSeats({
     if(Math.abs(py-seat.seatHeight)>1.25)return null;
     if(py>seat.seatHeight+.75||seat.seatHeight-py>1.20)return null;
 
+    const theater=seat.type==='theater';
+    if(theater&&Math.abs(py-seat.floorHeight)>.26)return null;
     const enterMax=seat.interactRadius+(keepCurrent?.18:0);
     // Match backend's per-slot tolerance (interactRadius + 0.75) with safety margin.
-    const fallbackMax=seat.interactRadius+.55;
+    const fallbackMax=theater?seat.interactRadius:seat.interactRadius+.55;
     let closestSlot=null,closestDist=Infinity;
     let bestFreeSlot=null,bestFreeDist=Infinity;
     let anyReachableFree=false;
 
     for(const slot of seat.slots){
+       // Rows sharing a gap are selected by looking toward the chair.
+       if(theater&&Math.abs(pz-slot.standPosition[2])>.28)continue;
        const hd=Math.hypot(px-slot.position[0],pz-slot.position[2]);
        if(hd<closestDist){closestDist=hd;closestSlot=slot}
        if(hd<=fallbackMax&&!isSlotOccupied(seat.id,slot.id)){
@@ -385,13 +394,13 @@ export function createSeats({
     if(!closestSlot||closestDist>enterMax)return null;
 
     const refSlot=bestFreeSlot||closestSlot;
-    if(!hasClearLOS(world,px,py,pz,refSlot.position[0],seat.seatHeight,refSlot.position[2]))return null;
+    if(!refSlot.rearEntry&&!hasClearLOS(world,px,py,pz,refSlot.position[0],seat.seatHeight,refSlot.position[2]))return null;
 
     const refDist=bestFreeSlot?bestFreeDist:closestDist;
     const dx=refSlot.position[0]-px,dz=refSlot.position[2]-pz;
     const inv=refDist>.001?1/refDist:0;
     const align=inv?(dx*camFwdX+dz*camFwdZ)*inv:1;
-    const score=refDist-.35*align+(anyReachableFree?0:.65);
+    const score=refDist-(theater?.55:.35)*align+(anyReachableFree?0:.65);
     return {seat,slot:bestFreeSlot,full:!anyReachableFree,score,dist:refDist}
  }
 
@@ -488,6 +497,11 @@ export function createSeats({
        const rot=rotateY(off,slot.yaw);
        push(sx+rot[0],sz+rot[2],tag)
     };
+    if(seat.type==='theater'){
+       if(savedPreSit?.valid)push(savedPreSit.x,savedPreSit.z,'preSit',true);
+       push(slot.standPosition[0],slot.standPosition[2],'rowGap',true);
+       return list
+    }
     if(slot.standPosition)push(slot.standPosition[0],slot.standPosition[2],'slot.standPosition');
     if(slot.standOffset)addOffset(slot.standOffset,'slot.standOffset');
     if(seat.standOffset)addOffset(seat.standOffset,'seat.standOffset');
@@ -529,7 +543,10 @@ export function createSeats({
     // Prevent standing on top of the bench seat slats or backrest.
     if(!cand.allowNear&&g>seat.seatHeight-.08)return null;
 
-    if(requireGrid){
+    const theater=seat.type==='theater';
+    if(theater){
+       if(Math.abs(g-seat.floorHeight)>.26)return null
+    }else if(requireGrid){
        const wg=outside.walkable(cand.x,-cand.z,g);
        if(wg===null||Math.abs(wg-g)>.38)return null
     }else if(isWaterHazard(cand.x,g,cand.z)){
@@ -544,14 +561,14 @@ export function createSeats({
     // Exit line-of-sight from seated torso to standing torso.
     const dx=cand.x-sx,dy=(g+.75)-(seat.seatHeight+.58),dz=cand.z-sz;
     const len=Math.hypot(dx,dy,dz);
-    if(len>.12){
+    if(len>.12&&!slot.rearEntry){
        _rayOrig.set(sx,seat.seatHeight+.58,sz);
        _rayDir.set(dx/len,dy/len,dz/len);
        if(world.distance(_rayOrig,_rayDir,len,false)<len-.10)return null
     }
 
     // 8-direction capsule clearance at lower & upper body heights.
-    const clearR=playerConfig.radius+.045;
+    const clearR=theater?.165:playerConfig.radius+.045;
     for(const h of [.42,.96]){
        _rayOrig.set(cand.x,g+h,cand.z);
        for(let i=0;i<8;i++){
@@ -566,16 +583,17 @@ export function createSeats({
  function solveStandPosition(seat,slot,savedPreSit,world){
     const candidates=buildStandCandidates(seat,slot,savedPreSit);
     const debugList=debugEnabled?[]:null;
+    const theater=seat.type==='theater';
     let chosen=null;
-    for(const requireGrid of [true,false]){
+    for(const requireGrid of theater?[false]:[true,false]){
        for(const cand of candidates){
           const ok=validateStandCandidate(cand,seat,slot,world,requireGrid);
-          if(debugList&&requireGrid){
+          if(debugList&&(requireGrid||theater)){
              debugList.push({x:cand.x,y:ok?ok.y:seat.floorHeight,z:cand.z,ok:!!ok,chosen:false,tag:cand.tag})
           }
           if(ok&&!chosen){
              chosen=ok;
-             if(debugList&&requireGrid)debugList[debugList.length-1].chosen=true;
+             if(debugList&&(requireGrid||theater))debugList[debugList.length-1].chosen=true;
              if(!debugList)return chosen
           }
        }
@@ -585,6 +603,14 @@ export function createSeats({
        lastStandDebug={slot,chosen,candidates:debugList||[]}
     }
     if(chosen)return chosen;
+    if(theater){
+       // The authored gap is checked against the collision mesh for every
+       // chair. Never fall back to a generic step onto the next backrest.
+       const [x,y,z]=slot.standPosition;
+       _probe.set(x,y,z);
+       const floor=world.ground(_probe,playerConfig.stepUp);
+       return {x,y:Math.abs(floor-y)<.26?floor:y,z,tag:'rowGap'}
+    }
     if(savedPreSit?.valid){
        _probe.set(savedPreSit.x,savedPreSit.y+.35,savedPreSit.z);
        const g=world.ground(_probe,.25);
@@ -621,6 +647,8 @@ export function createSeats({
     pendingJump=false;
     const player=getPlayer();
     if(!player)return false;
+    // At the tables there is no path through the seat back.
+    if(slot.rearEntry)instant=true;
     activeSeat=seat;activeSlot=slot;
     exitSeat=exitSlot=null;
 
@@ -719,6 +747,10 @@ export function createSeats({
     }
 
     activeSeat=activeSlot=null;
+    if(slot?.rearEntry&&!immediate){
+       immediate=true;
+       if(chain==='jump'&&player){player.jump();startMoving()}
+    }
     if(immediate){
        motion.reset();
        phase='standing';pendingJump=false;
@@ -790,6 +822,7 @@ export function createSeats({
     const slot=activeSlot||exitSlot;
     const seat=activeSeat||exitSeat;
     if(!sample||!slot||!seat)return null;
+    sample.theater=seat.type==='theater';
     visualOut.pose=sample;
     visualOut.weight=sample.weight;
     visualOut.state=sample.state;
@@ -842,7 +875,7 @@ export function createSeats({
     if(ev.type==='sit_failed'){
        if(phase==='requesting'){
           const seat=requestSeat;
-          if(ev.reason==='occupied'&&seat&&retryCount<2){
+          if(ev.reason==='occupied'&&seat&&seat.type!=='theater'&&retryCount<2){
              const player=getPlayer();
              if(player){
                 const {x:px,z:pz}=player.motor.position;
@@ -957,6 +990,7 @@ export function createSeats({
           sg.add(disc,shaft,cone);
           group.add(sg);
           slotMeshes.set(slot.key,{disc,shaft,cone,slot,seat});
+          if(seat.type==='theater')continue; // Avoid allocating 690 debug canvases.
           const sp=makeSprite(`${seat.id} #${slot.id} (y=${slot.position[1].toFixed(2)})`);
           sp.position.set(slot.position[0],slot.position[1]+.65,slot.position[2]);
           sp.visible=false;

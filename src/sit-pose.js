@@ -268,9 +268,10 @@ export function applyFrogSit(body,limbs,sit,laughing=false){
     ankle.rotation.x=lerp(ankle.rotation.x,.24+.042*footWave,w);
     if(!laughing){
        arm.rotation.set(
-          lerp(arm.rotation.x,-.08-.015*breath*idle,w),
-          lerp(arm.rotation.y,s*.09,w),
-          lerp(arm.rotation.z,-s*(.105-.008*breath*idle),w)
+          lerp(arm.rotation.x,(sit.theater?-.56:-.08)-.015*breath*idle,w),
+          // Rest the forearms closer to the lap between theater armrests.
+          lerp(arm.rotation.y,s*(sit.theater?-.28:.09),w),
+          lerp(arm.rotation.z,-s*((sit.theater?.21:.105)-.008*breath*idle),w)
        );
        wrist.rotation.x=lerp(wrist.rotation.x,.14,w)
     }

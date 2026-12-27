@@ -1328,6 +1328,44 @@ for (const seat of seats) {
 // ---------------------------------------------------------------------------
 // 12. Write Deterministic src/seats.json
 // ---------------------------------------------------------------------------
+// Each theater row shares one mesh. The Velvet top faces give the true
+// cushion height and center even across the two aisles and wider central block.
+const rows = findNodesByName(/^梦想剧场 · 红绒座椅 · (池座|楼座) \d+$/);
+assert.equal(rows.length, 23);
+for (const ni of rows) {
+  const node = gltf.nodes[ni];
+  const [, level, number] = node.name.match(/(池座|楼座) (\d+)$/);
+  const balcony = level === '楼座';
+  const prim = gltf.meshes[node.mesh].primitives.find(p => gltf.materials[p.material].name === 'Velvet');
+  const { verts, tris } = primTrianglesWorld(prim, worldMats[ni]);
+  const pads = clusterSpatialComponents(verts, tris, .002, .002).sort((a,b) => a.minX-b.minX);
+  assert.equal(pads.length, 30);
+  const origin = new T.Vector3().setFromMatrixPosition(worldMats[ni]);
+  const slots = pads.map((pad,id) => {
+    const x = r4((pad.minX+pad.maxX)/2);
+    // The two draped tables block the front of the middle block.
+    // Approach these chairs from the clear gap behind the backrest.
+    const rear = !balcony && [6,8].includes(Number(number)) && Math.abs(x-origin.x)<5.5;
+    // Face +Z toward the stage. Stand halfway between the cushion lip
+    // (+.333) and the preceding backrest (pitch minus .442).
+    const position = [x, r4(pad.maxY), r4(pad.maxZ-(rear?.35:.13))];
+    const standPosition = rear
+      ? [x, r4(origin.y+.134), r4(origin.z-.625)]
+      : [x, r4(origin.y-(balcony?.185:.134)), r4(origin.z+(balcony?.625:.515))];
+    return {id, position, standPosition};
+  });
+  for (let i=1; i<slots.length; i++) {
+    assert.ok(slots[i].position[0]-slots[i-1].position[0] > .67);
+  }
+  seats.push({
+    id: 'theater_'+(balcony?'upper_':'lower_')+number, type: 'theater',
+    area: level+Number(number)+'排', position: [r4(origin.x), ...slots[0].position.slice(1)],
+    floorHeight: r4(origin.y), seatHeight: slots[0].position[1],
+    yaw: 0, hasBackrest: true, interactRadius: .88, slots
+  });
+  totalSlots += slots.length;
+}
+
 const catalog = {
   version: 1,
   coordSystem: 'threejs-world-yup',
@@ -1363,7 +1401,7 @@ for (const s of seats) {
   byType.set(s.type, t);
 }
 
-console.log(`Extracted ${seats.length} outdoor seats (${totalSlots} slots) -> src/seats.json`);
+console.log(`Extracted ${seats.length} seat groups (${totalSlots} slots) -> src/seats.json`);
 console.log(`Output SHA-256: ${outSha}`);
 console.log('\nBy type:');
 for (const [type, info] of byType) {

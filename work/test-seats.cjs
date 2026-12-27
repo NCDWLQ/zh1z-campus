@@ -76,6 +76,7 @@ window.__seatQA = {
       candidateSeat: seats?.candidateSeat?.id ?? null,
       candidateSlot: cand ? { seatId: cand.seatId, slotId: cand.slotId, key: cand.key } : null,
       rootPos: p ? [p.root.position.x, p.root.position.y, p.root.position.z] : null,
+      rootScale: p ? p.root.scale.toArray() : null,
       rootYaw: p ? p.root.rotation.y : null,
       rootVisible: p ? p.root.visible : null,
       motorPos: p ? [p.motor.position.x, p.motor.position.y, p.motor.position.z] : null,
@@ -104,6 +105,39 @@ window.__seatQA = {
   },
   getSelfId() {
     return drawLive?.__qaSelfId ? drawLive.__qaSelfId() : 0;
+  },
+  auditTheater(){
+    const p = player.motor.position, saved = {...p}, world = player.world, yaw = fly.rotation.y;
+    const issues = [];
+    let count = 0;
+    for (const row of seats.index.seats.filter(s => s.type === 'theater')) {
+      for (const slot of row.slots) {
+        count++;
+        const [x,y,z] = slot.standPosition;
+        Object.assign(p,{x,y,z});
+        p.y = world.ground(p,.29);
+        // From each block's far end, walk the full length to the aisle.
+        if ([0,14,15,29].includes(slot.id)) {
+          const target = row.position[0] + (slot.id<15?-6.6:6.6);
+          const walker = {...p};
+          player.motor.advance(walker,{air:false,vy:0},target-x,0,Math.abs(target-x)/2.22);
+          if (Math.abs(walker.x-target)>.05 || Math.abs(walker.z-z)>.05)
+            issues.push([slot.key,'aisle',walker.x,target,walker.z-z]);
+        }
+        fly.rotation.y = slot.rearEntry ? Math.PI : 0;
+        seats.updateNearby(performance.now(), true);
+        if (seats.candidateSlot !== slot || Math.abs(p.y-y)>.22)
+          issues.push([slot.key,'selection',seats.candidateSlot?.key,p.y,y]);
+        for (const sign of [-1,1]) {
+          const q = {...p,x:x+sign*.08};
+          world.slide(p,q,false,player.motor.config);
+          if (Math.abs(q.x-x)<.077 || Math.abs(q.z-z)>.005)
+            issues.push([slot.key,'slide',q.x-x,q.z-z]);
+        }
+      }
+    }
+    Object.assign(p,saved);fly.rotation.y=yaw;
+    return {count,failed:issues.length,examples:issues.slice(0,8)};
   },
   warpTo(x, y, z, lookX, lookY, lookZ) {
     if (!visit) selectWalk();
@@ -428,6 +462,57 @@ async function main() {
     });
 
     // =========================================================================
+    if (process.argv.includes('--theater')) {
+      const {ctx,page} = await openClient(browser,baseUrl,{qaBundle,errors,name:'Theater'});
+      openContexts.push(ctx);
+      await warpNearSlot(page,'theater_lower_01',0);
+      const audit = await page.evaluate(()=>window.__seatQA.auditTheater());
+      console.log(audit);
+      assert.equal(audit.count,690);
+      assert.equal(audit.failed,0);
+      for(const [id,i] of [['theater_lower_01',0],['theater_lower_06',14],['theater_lower_08',18],['theater_lower_09',14],['theater_lower_17',29],
+                            ['theater_upper_01',8],['theater_upper_04',5],['theater_upper_06',21]]){
+        const sp = await warpNearSlot(page,id,i);
+        await page.keyboard.press('g');
+        await waitSeated(page,id,i);
+        if(id==='theater_lower_06' && SHOT_DIR){
+          await frameSeatedShot(page,0,.28,-.31,2.4);
+          await shot(page,'theater-table.png');
+        }
+        await page.keyboard.press('g');
+        await waitStanding(page);
+        const st = await page.evaluate(()=>window.__seatQA.getState());
+        assert.ok(dist3(st.motorPos,sp.slot.standPosition)<.25,JSON.stringify(st.motorPos));
+        await page.keyboard.down('d');
+        await pause(450);
+        await page.keyboard.up('d');
+        const after = await page.evaluate(()=>window.__seatQA.getState());
+        assert.ok(Math.abs(after.motorPos[0]-st.motorPos[0])>.15,JSON.stringify(after.motorPos));
+        console.log('PASS',id,i);
+      }
+      const second = await openClient(browser,baseUrl,{qaBundle,errors,name:'Neighbor',character:'niulai',mobile:true});
+      openContexts.push(second.ctx);
+      const row = 'theater_lower_06';
+      await warpNearSlot(page,row,1);
+      await page.keyboard.press('g');
+      await waitSeated(page,row,1);
+      await warpNearSlot(second.page,row,2);
+      await second.page.tap('#touchSit');
+      await waitSeated(second.page,row,2);
+      for (const client of [page, second.page]) {
+        const scale = await client.evaluate(()=>window.__seatQA.getState().rootScale);
+        assert.deepEqual(scale,[1,1,1],'Theater seats must preserve avatar proportions');
+      }
+      await waitRemoteSeated(page,second.name,row,2);
+      await waitRemoteSeated(second.page,'Theater',row,1);
+      await frameSeatedShot(page,0,.35,-.25,2.4);
+      await shot(page,'theater.png');
+      await second.page.tap('#touchSit');
+      await waitStanding(second.page);
+      console.log('PASS adjacent frog and niulai, mobile sit/stand');
+      assert.deepEqual(errors,[]);
+      return;
+    }
     // 0. Unpatched production bundle check (default clean + ?seatDebug=1 lazy)
     // =========================================================================
     {
@@ -457,8 +542,8 @@ async function main() {
         slotCount: window.seatDebug?.slotCount,
         buttons: document.querySelectorAll('#seatDebugBar button').length
       }));
-      assert.equal(dbgInfo.count, 33, 'seatDebug must load all 33 outdoor seats (V1.44)');
-      assert.equal(dbgInfo.slotCount, 90, 'seatDebug must load all 90 outdoor slots (V1.44)');
+      assert.equal(dbgInfo.count, 56, 'Expected 33 outdoor groups and 23 theater rows');
+      assert.equal(dbgInfo.slotCount, 780, 'Expected 90 outdoor and 690 theater slots');
       assert.ok(dbgInfo.buttons >= 8, 'seatDebugBar must have representative teleport buttons');
       // Jump to roadside_bench_01 via seatDebug and capture screenshot
       await dbg.page.evaluate(() => window.seatDebug.jumpTo('roadside_bench_01'));

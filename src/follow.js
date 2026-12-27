@@ -49,7 +49,8 @@ export function thirdPerson(scene,{world,actor,motor}){
        const dyaw=Math.atan2(Math.sin(sit.yaw-sit.fromYaw),Math.cos(sit.yaw-sit.fromYaw));
        root.rotation.y=sit.state==='seated'?sit.yaw:sit.fromYaw+dyaw*sitW;
        bank=0;pace=0;
-       const lift=sit.state==='entering'?.03*Math.sin(sitW*Math.PI):0;
+       // Lift the hips over the padded front edge before settling.
+       const lift=sit.state==='entering'?(sitPose.theater?.23:.03)*Math.sin(sitW*Math.PI):0;
        root.position.set(
           T.MathUtils.lerp(sit.fromX,sit.slotX,sitW),
           T.MathUtils.lerp(sit.fromY,sit.slotY,sitW)+lift,
@@ -76,7 +77,7 @@ export function thirdPerson(scene,{world,actor,motor}){
        const floor=Math.abs(surface-p.y)<.245||m.air?surface:p.y;
        const standY=(!m.air&&!moving&&!visit.guide)?floor:smoothY;
        if(sitExiting){
-          const lift=.025*Math.sin(sitW*Math.PI);
+          const lift=(sitPose.theater?.23:.025)*Math.sin(sitW*Math.PI);
           root.position.set(
              T.MathUtils.lerp(p.x,sit.slotX,sitW),
              T.MathUtils.lerp(standY,sit.slotY,sitW)+lift,

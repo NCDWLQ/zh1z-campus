@@ -625,7 +625,9 @@ export function startLive(scene,walking,getPlayer,refresh,halt,canvas,setActionC
           applyLook(actor,p.character,p.color,p.kit);o.character=p.character;o.color=p.color;o.kit=p.kit
        }
        if(o.night!==night){actor.light(night);o.night=night}
-       if(!o.wasVisible){
+       const rearTransition=!!seatSlot?.rearEntry!==!!o.rearEntry;
+       o.rearEntry=!!seatSlot?.rearEntry;
+       if(!o.wasVisible||rearTransition){
           if(p.sitting){
              group.position.copy(tmpDest);group.rotation.y=targetYaw;
              o.sit.enter(now,{instant:true,seed:key*1.37})
@@ -670,6 +672,8 @@ export function startLive(scene,walking,getPlayer,refresh,halt,canvas,setActionC
        o.pace=p.sitting?0:T.MathUtils.lerp(o.pace,d>.04&&!p.air?1:0,step);
        if(!p.sitting)o.phase+=dt*12*o.pace;
        const sit=o.sit.sample(now),seatedActive=!!sit;
+       if(seatSlot)o.theater=seatSlot.seat.type==='theater';
+       if(sit)sit.theater=!!o.theater;
        const laughing=p.laughSince&&!muted.has(key);
        const ride=!seatedActive&&p.riding?{mount:p.mount,night,time:now/1000+key*.173,speed:Math.min(1,d*.48),bank:-.3*Math.sin(angle),
           pitch:T.MathUtils.clamp((group.position.y-tmpDest.y)*.26,-.28,.28)}:null;

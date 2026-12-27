@@ -8,8 +8,8 @@ export function surfaces({solid,plants},killY){
  const cells=new Map(),trees=new WeakMap(),step=8;
  let vegetation=true;
  const cell=v=>Math.floor(v/step),key=(i,j)=>i+4096*j;
- function index(geo,world,box,leaves=false,tree=false){
-    const obj={geo,world,box,inv:world.clone().invert(),stamp:0,leaves,tree};
+ function index(geo,world,box,leaves=false,tree=false,theaterChair=false){
+    const obj={geo,world,box,inv:world.clone().invert(),stamp:0,leaves,tree,theaterChair};
     for(let i=cell(box.min.x);i<=cell(box.max.x);i++)for(let j=cell(box.min.z);j<=cell(box.max.z);j++){
        const id=key(i,j);
        if(!cells.has(id))cells.set(id,[]);
@@ -25,7 +25,7 @@ export function surfaces({solid,plants},killY){
        collider.setIndex(new T.BufferAttribute(g.index.array.subarray(0,solidIndices),1));
        g=collider
     }
-    index(g,o.matrixWorld,box)
+    index(g,o.matrixWorld,box,false,false,o.parent.name.includes('红绒座椅'))
  }
  for(const p of plants.values()){
     if(p.water)continue;
@@ -76,11 +76,14 @@ export function surfaces({solid,plants},killY){
  const delta=new T.Vector3(),normal=new T.Vector3();
  // Slide along real walls. The feet have a short step allowance for treads.
  function slide(p,q,air,body){
-    const {radius}=body;
+    const broadRadius=body.radius;
     const ankle=p.y+(air?body.airClearance:body.stepUp-.005),head=p.y+body.height-body.headInset;
-    min.set(q.x-radius,ankle,q.z-radius);max.set(q.x+radius,head,q.z+radius);
+    min.set(q.x-broadRadius,ankle,q.z-broadRadius);max.set(q.x+broadRadius,head,q.z+broadRadius);
     for(const obj of find(min,max)){
        if(obj.leaves)continue;
+       // Only the velvet chairs have 36 cm walking gaps. Preserve full
+       // clearance for walls, railings, stairs and all other furniture.
+       const radius=obj.theaterChair?Math.min(.16,body.radius):body.radius;
        line.start.set(q.x,ankle,q.z).applyMatrix4(obj.inv);
        line.end.set(q.x,head,q.z).applyMatrix4(obj.inv);
        bounds.setFromPoints([line.start,line.end]).expandByScalar(radius*1.4);
