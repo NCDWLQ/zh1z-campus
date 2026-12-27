@@ -336,6 +336,42 @@
       "target": {
         "building": 17
       }
+    },
+    {
+      "id": "arches",
+      "label": "高三藤廊中央通道",
+      "look": [
+        -80.06885,
+        224.89359,
+        4.07
+      ],
+      "target": {
+        "place": "高三藤廊中央通道"
+      }
+    },
+    {
+      "id": "waterStone",
+      "label": "上善若水景石",
+      "look": [
+        -66.49,
+        -24.6,
+        1.57
+      ],
+      "target": {
+        "place": "上善若水景石"
+      }
+    },
+    {
+      "id": "rootStele",
+      "label": "根碑",
+      "look": [
+        -116.5,
+        -52.1,
+        1.41
+      ],
+      "target": {
+        "place": "根碑"
+      }
     }
   ],
   "dorm": {

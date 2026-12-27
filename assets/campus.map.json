@@ -1,9 +1,9 @@
 {
   "schema": 1,
   "mapId": "zhyz-meihua",
-  "revision": "d22fee3fe2fe41b516cfbd26de7a7bedf2021a4b2c1054e76be31511f6b024c4",
+  "revision": "df8a5821612b35d2ccc80d0e03cf39c8bfb059439403f32be302046a1d32178b",
   "geometry": "campus.glb",
-  "sha256": "8d23f9ed952ad7da6cf705d8705d9514931043e8432a407559610f58579f51d7",
+  "sha256": "d7bd6251f1662c0b5874d9387361ff823212f372f13adfebcf0157b5e943d4ca",
   "units": "m",
   "up": "+Y",
   "killY": -6,
@@ -366,6 +366,45 @@
         -102.52,
         3.76,
         -276.7456
+      ]
+    },
+    "arches": {
+      "name": "高三藤廊中央通道",
+      "position": [
+        -90.96,
+        2.15,
+        -220.36
+      ],
+      "lookAt": [
+        -80.06885,
+        4.07,
+        -224.89359
+      ]
+    },
+    "waterStone": {
+      "name": "上善若水景石",
+      "position": [
+        -66.64,
+        0.1,
+        20.28
+      ],
+      "lookAt": [
+        -66.49,
+        1.57,
+        24.6
+      ]
+    },
+    "rootStele": {
+      "name": "根碑",
+      "position": [
+        -113.36,
+        0.1,
+        51.96
+      ],
+      "lookAt": [
+        -116.5,
+        1.41,
+        52.1
       ]
     },
     "dorm": {

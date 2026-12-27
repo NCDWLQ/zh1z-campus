@@ -1,4 +1,5 @@
 import * as T from 'three';
+import {campusCatsView,catStops} from './cats.js';
 import {screenQuality} from './quality.js';
 import {graphicsRecovery} from './graphics-recovery.js';
 import {levelFor} from './ride.js';
@@ -254,6 +255,7 @@ function noteTurn(radians){
  clearTimeout(turnTimer)
  turnTimer=setTimeout(()=>scheduleView(false),205)
 }
+const updateCats=campusCatsView(scene,scheduleView);
 function redraw(moving=false){
  if(!visibleSet||inLayout||graphics.paused)return;
  cancelWaterFrame();
@@ -283,6 +285,7 @@ function redraw(moving=false){
  drawLive?.(night,photo.active?photo:null);
  sky.position.copy(lens.position);
  const transit=passingBy();
+ const nearbyCat=updateCats(lens,night,section||document.hidden||transit);
  const turning=camera===fly&&!photo.active&&!section&&!picked&&colored&&performance.now()<turnUntil
  const hopping=visibleSet(lens,section,quality.reduced&&moving&&!photo.active,visit?player.root:null,{
     turning,swift:turning&&turnSwift,transit,enabled:!transit&&waterMode.value!=='off'&&colored&&!section&&!document.hidden,
@@ -291,7 +294,7 @@ function redraw(moving=false){
  });
  visibleSet.water.render(lens,photo.active?photo:null);
  stats(moving);
- if(hopping&&!raf&&!document.hidden)scheduleView(false);
+ if((hopping||nearbyCat)&&!raf&&!document.hidden)scheduleView(false);
  scheduleWaterFrame();
  if(section){
    for(const {el,node} of section.marks||[]){
@@ -831,7 +834,7 @@ for(const [id,start] of starts){
     walkHud();redraw()
  })
 }
-for(const id of [...mapSpec.quick,'libraryWest','ramp','gymNorth','gymEast','gymLower','gym','gymPlaza','courtWall']){
+for(const id of [...mapSpec.quick,'libraryWest','ramp','gymNorth','gymEast','gymLower','gym','gymPlaza','courtWall','arches','waterStone','rootStele']){
  const item=starts.get(id);
  jumpList.add(new Option(campusName(item.short||item.label),id))
 }
@@ -854,6 +857,17 @@ if(document.body.dataset.sport){
 function quickStop(id,title,run){
  registerStart(id,run);
  jumpList.add(new Option(title,id))
+}
+// Visit points are local preview shortcuts, separate from the six map spawns.
+for(const [id,route] of Object.entries(catStops)){
+ const [x,y,z]=route.view;
+ quickStop(id,route.label,()=>{
+    const area={catGarden:'garden',catDining:'dining',catCanteen:'canteen',catPeacock:'peacock'}[id];
+    const {x:a,y:h,z:c}=updateCats.position(id);
+    startAt([x,-z,y],[a+(id==='catDining'&&a< -44 ? .88 : 0),-c,h+.17],route.label,area==='peacock'?'p'+penStop:starts.get(area).dest);
+    if(!player.first)player.toggleView();
+    redraw()
+ })
 }
 quickStop('lookout','天文台 · 观景层',()=>{
  const index=walk.cores.findIndex(c=>c.k===940),level=walk.cores[index].n-1;
