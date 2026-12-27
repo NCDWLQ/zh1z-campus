@@ -32,7 +32,7 @@ export function bindStick(stick,axis,start){
  return center
 }
 
-export function phoneControls({canvas,start,jump,look,zoom,closeNav,stop}){
+export function phoneControls({canvas,start,jump,sit,look,zoom,closeNav,stop}){
  const body=document.body;
  const axis={x:0,z:0,y:0,power:0};
  const hud=document.createElement('div');
@@ -66,6 +66,7 @@ export function phoneControls({canvas,start,jump,look,zoom,closeNav,stop}){
    <div id="touchKnob" class="stickKnob"></div><span>奔跑</span>
  </div>
  <button id="touchJump" aria-label="跳跃">${icon('M12 18V4m-7 7 7-7 7 7M6 21h12')}跳跃</button>
+ <button id="touchSit" type="button" hidden aria-label="坐下">${icon('M5 13h14M7 13V8a1 1 0 011-1h8a1 1 0 011 1v5M7 13v6M17 13v6')}<span>坐下</span></button>
  <div id="touchAltitude"><button aria-label="上升">↑ 上升</button><button aria-label="下降">↓ 下降</button></div>
  <span id="touchAttribution">© OpenStreetMap contributors · ODbL</span>
 `;
@@ -96,6 +97,8 @@ export function phoneControls({canvas,start,jump,look,zoom,closeNav,stop}){
  }
  $('touchJump').onpointerdown=e=>{e.preventDefault();jump()};
  $('touchJump').onclick=e=>{if(!e.detail)jump()};
+ $('touchSit').onpointerdown=e=>{e.preventDefault();if(!$('touchSit').disabled)sit?.()};
+ $('touchSit').onclick=e=>{if(!e.detail&&!$('touchSit').disabled)sit?.()};
  Array.from($('touchAltitude').children).forEach((b,i)=>{
     b.onpointerdown=e=>{
        e.preventDefault();if(lift!==null)return;

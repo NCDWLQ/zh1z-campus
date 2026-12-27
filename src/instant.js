@@ -147,7 +147,7 @@ export function instantCamera(renderer,scene,{prepare,redraw,scheduleView}){
    camera.quaternion.copy(player.camera.quaternion);
    if(!player.root.visible){
      camera.position.set(0,0,3.6).applyQuaternion(camera.quaternion).add(player.root.position);
-     camera.position.y+=.93
+     camera.position.y+=player.m?.sitting?(player.sitMetrics?.seatedPivotHeight??.62):.93
    }
    session++;
    // Touch controls are installed after the camera is constructed. Include

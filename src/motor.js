@@ -5,10 +5,10 @@ export function createMotor(world,config){
  const state={};
  const c=config;
  function reset(){
-    Object.assign(state,{vy:0,air:false,riding:false,flightSpeed:0,lift:0,landing:0,floor:position.y,dx:0,dz:0})
+    Object.assign(state,{vy:0,air:false,riding:false,sitting:false,flightSpeed:0,lift:0,landing:0,floor:position.y,dx:0,dz:0})
  }
  function jump(){
-    if(state.air)return false;
+    if(state.air||state.sitting)return false;
     state.vy=c.jumpSpeed;state.air=true;state.landing=0;return true
  }
  function advance(p,m,dx,dz,dt){
@@ -42,8 +42,18 @@ export function createMotor(world,config){
     }
  }
  function ride(on){
+    state.sitting=false;
     state.riding=on;state.air=true;state.landing=0;
     state.lift=on ? .35 : 0;state.flightSpeed=state.dx=state.dz=state.vy=0
+ }
+ function sit(on,target){
+    state.sitting=!!on;
+    state.air=false;state.landing=0;state.dx=state.dz=state.vy=0;
+    if(on){state.riding=false;state.flightSpeed=state.lift=0}
+    if(target){
+       position.x=target.x;position.y=target.y;position.z=target.z;
+       state.floor=target.y
+    }
  }
  function fly(v,dt){
     const m=state,p=position;
@@ -75,6 +85,7 @@ export function createMotor(world,config){
     return p
  }
  function step(velocity,dt){
+    if(state.sitting)return position;
     if(state.riding){
        if(dt<=0)return position;
        // Use the same tick for distance and elapsed time. Measure after sliding
@@ -95,5 +106,5 @@ export function createMotor(world,config){
     return indoors?(fast?c.indoorRun:c.indoorWalk):(fast?c.runSpeed:c.walkSpeed)
  }
  reset();
- return {position,state,config:c,reset,ride,jump,step,speed,advance,get fallen(){return position.y<world.killY}}
+ return {position,state,config:c,reset,ride,sit,jump,step,speed,advance,get fallen(){return !state.sitting&&position.y<world.killY}}
 }

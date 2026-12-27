@@ -6,6 +6,7 @@ import {football} from './football.js';
 import {kickMotion} from './kick-pose.js';
 import {pitchCrowd} from './pitch-crowd.js';
 import {nearbyLaughs} from './laugh-audio.js';
+import {SIT_DEFAULTS,sitMotion} from './sit-pose.js';
 
 function badge(){
  const canvas=document.createElement('canvas');
@@ -29,12 +30,15 @@ function badge(){
  }}
 }
 
-export function startLive(scene,walking,getPlayer,refresh,halt,canvas,setActionCharacter,setMount){
+export function startLive(scene,walking,getPlayer,refresh,halt,canvas,setActionCharacter,setMount,seatHooks={}){
  let field,crowd;
+ const {resolveSeatSlot,onSeatEvent}=seatHooks||{};
  const box=panel(),$=id=>document.getElementById(id);
  const card=$('liveCard'),people=new Map(),muted=new Set(),characters=new Map();
+ const seatSlots=new Map(),playerSeat=new Map();
+ const slotKey=(seatId,slotId)=>seatId+':'+slotId;
  const nearby=nearbyLaughs($('nearbyLaughs'),refresh);
- let capacity=null,brooms=false,poseFlags=false,uniforms=false,splitLook=false,characterLook=false,mountLook=false;
+ let capacity=null,brooms=false,poseFlags=false,uniforms=false,splitLook=false,characterLook=false,mountLook=false,seatsSupported=false;
  const frustum=new T.Frustum(),projection=new T.Matrix4(),bounds=new T.Sphere();
  function inView(point,here){
     const d=point.distanceTo(here);
@@ -146,7 +150,7 @@ export function startLive(scene,walking,getPlayer,refresh,halt,canvas,setActionC
     b.setAttribute('aria-label',label);
     symbol.setAttribute('aria-hidden','true');symbol.textContent=icon;
     b.append(symbol,label);
-    b.onclick=()=>{if(key!==character){character=key;color=colorFor(key);edit()}};
+    b.onclick=()=>{if(key!==character){onSeatEvent?.({type:'character_switch',character:key});character=key;color=colorFor(key);edit()}};
     $('characterChoices').append(b)
  }
  colors.forEach(([label],i)=>{
@@ -209,18 +213,49 @@ export function startLive(scene,walking,getPlayer,refresh,halt,canvas,setActionC
     }
     if(!people.size)$('roster').textContent='暂未加入公共校园'
  }
+ function setSeatOccupancy(uid,seatId,slotId){
+    const prev=playerSeat.get(uid);
+    if(prev){
+       const pk=slotKey(prev.seatId,prev.slotId);
+       if(seatSlots.get(pk)===uid)seatSlots.delete(pk)
+    }
+    const key=slotKey(seatId,slotId),holder=seatSlots.get(key);
+    if(holder!=null&&holder!==uid){
+       playerSeat.delete(holder);
+       const other=people.get(holder);
+       if(other){other.seat=null;other.sitting=false}
+    }
+    seatSlots.set(key,uid);
+    playerSeat.set(uid,{seatId,slotId})
+ }
+ function clearSeatOccupancy(uid){
+    const prev=playerSeat.get(uid);
+    if(!prev)return false;
+    playerSeat.delete(uid);
+    const pk=slotKey(prev.seatId,prev.slotId);
+    if(seatSlots.get(pk)===uid)seatSlots.delete(pk);
+    return true
+ }
+ function stopSitTimer(){
+    if(sitIdleTimer){clearTimeout(sitIdleTimer);sitIdleTimer=0}
+ }
  function remove(key){
     const o=characters.get(key);if(!o)return;
     scene.remove(o.group);
     disposeAppearance(o.group);
     characters.delete(key)
  }
- function clear(){
+ function clear(reason='clear'){
+    stopSitTimer();
+    const shouldNotify=reason==='mode'||id!==0||seatSlots.size>0||playerSeat.size>0;
+    seatSlots.clear();playerSeat.clear();seatsSupported=false;
     inbox.disconnect();nearby.silence();
     field?.clear();
     crowd?.hide();
     for(const key of characters.keys())remove(key);
-    people.clear();muted.clear();id=0;last='';roster();refresh()
+    people.clear();muted.clear();id=0;last='';roster();
+    if(shouldNotify)onSeatEvent?.({type:'reset',reason});
+    refresh()
  }
  function receive(data){
     if(typeof data!=='string'){
@@ -231,21 +266,45 @@ export function startLive(scene,walking,getPlayer,refresh,halt,canvas,setActionC
        for(let i=0;i+11<=v.byteLength;i+=11){
           const key=v.getUint16(i,true),p=people.get(key);
           if(!p||key===id)continue;
-          const x=v.getInt16(i+2,true)/50,y=v.getInt16(i+4,true)/50,z=v.getInt16(i+6,true)/50;
+          const rx=v.getInt16(i+2,true);
+          if(rx===-32768){
+             const hadSeat=clearSeatOccupancy(key)||!!p.seat||!!p.sitting;
+             p.seat=null;p.sitting=false;p.air=false;p.riding=false;p.windup=false;
+             if(p.laughSince){p.laughSince=0;soundChanged=true}
+             p.target??=new T.Vector3();
+             p.target.set(-655.36,-655.36,-655.36);
+             const o=characters.get(key);
+             if(o){o.sit.reset();if(o.group.visible)dirty=true}
+             if(hadSeat)onSeatEvent?.({type:'stood',uid:key,isSelf:false});
+             continue
+          }
+          const x=rx/50,y=v.getInt16(i+4,true)/50,z=v.getInt16(i+6,true)/50;
           const yaw=v.getInt16(i+8,true)/1000,flags=v.getUint8(i+10),air=!!(flags&1);
           const riding=!!(flags&8),laughing=!!(flags&2);
-          const windup=!!(flags&4);
+          const windup=!!(flags&4),sitting=!!(flags&16);
           if(windup!==!!p.windup){
              p.windup=windup;
              if(windup)(p.kick??=kickMotion()).begin(performance.now());
              else p.kick?.release(performance.now());
              dirty=true
           }
-          if(p.target&&p.target.x===x&&p.target.y===y&&p.target.z===z&&p.yaw===yaw&&p.riding===riding&&p.air===air&&!!p.laughSince===laughing)continue;
+          if(p.target&&p.target.x===x&&p.target.y===y&&p.target.z===z&&p.yaw===yaw&&p.riding===riding&&p.air===air&&!!p.laughSince===laughing&&!!p.sitting===sitting)continue;
+          const wasSitting=!!p.sitting;
           if(laughing||p.laughSince)soundChanged=true;
           p.laughSince=laughing?(p.laughSince||performance.now()):0;
           p.target??=new T.Vector3();
-          p.target.set(x,y,z);p.yaw=yaw;p.air=air;p.riding=riding;
+          p.target.set(x,y,z);p.yaw=yaw;p.air=air;p.riding=riding;p.sitting=sitting;
+          if(wasSitting!==sitting){
+             const o=characters.get(key);
+             if(!sitting){
+                const hadSeat=clearSeatOccupancy(key);
+                p.seat=null;
+                if(o){if(o.group.visible)o.sit.exit(performance.now());else o.sit.reset()}
+                if(hadSeat)onSeatEvent?.({type:'stood',uid:key,isSelf:false})
+             }else if(o&&o.group.visible){
+                o.sit.enter(performance.now(),{seed:key*1.37})
+             }
+          }
           if(here&&(characters.get(key)?.group.visible||inView(p.target,here)))dirty=true
        }
        // Voices behind the camera must start and stop even on a static frame.
@@ -265,7 +324,51 @@ export function startLive(scene,walking,getPlayer,refresh,halt,canvas,setActionC
        return
     }
     if(op==='miss'){field?.miss();return}
+    if(op==='sat'){
+       if(typeof a==='number'&&typeof b==='string'&&Number.isInteger(c)){
+          setSeatOccupancy(a,b,c);
+          if(a!==id){
+             const p=people.get(a);
+             if(p){
+                p.seat={seatId:b,slotId:c};p.sitting=true;
+                const resolved=resolveSeatSlot?.(b,c);
+                if(resolved?.position){
+                   p.target??=new T.Vector3();
+                   p.target.set(resolved.position[0],resolved.position[1],resolved.position[2]);
+                   if(Number.isFinite(resolved.yaw))p.yaw=resolved.yaw
+                }
+                const o=characters.get(a);
+                if(o&&o.group.visible)o.sit.enter(performance.now(),{seed:a*1.37});
+                refresh()
+             }
+          }
+          onSeatEvent?.({type:'sat',uid:a,isSelf:a===id,seatId:b,slotId:c})
+       }
+       return
+    }
+    if(op==='stood'){
+       if(typeof a==='number'){
+          clearSeatOccupancy(a);
+          if(a!==id){
+             const p=people.get(a);
+             if(p){
+                p.seat=null;p.sitting=false;
+                const o=characters.get(a);
+                if(o){if(o.group.visible)o.sit.exit(performance.now());else o.sit.reset()}
+                refresh()
+             }
+          }
+          onSeatEvent?.({type:'stood',uid:a,isSelf:a===id})
+       }
+       return
+    }
+    if(op==='sit_failed'){
+       onSeatEvent?.({type:'sit_failed',reason:a});
+       return
+    }
     if(op==='self'){
+       stopSitTimer();
+       seatSlots.clear();playerSeat.clear();
        brooms=features.includes('broom-v1');
        if(features.includes('private-v1'))inbox.start();
        if(features.includes('football-v1')&&document.body.dataset.sport){
@@ -273,18 +376,35 @@ export function startLive(scene,walking,getPlayer,refresh,halt,canvas,setActionC
           send('football')
        }
        id=a;poseFlags=b==='pose-v2';uniforms=c==='uniform-v1';splitLook=d==='outfit-v2';
-       mountLook=features.includes('mounts-v1');characterLook=features.includes('characters-v1');attempts=0;
+       mountLook=features.includes('mounts-v1');characterLook=features.includes('characters-v1');
+       seatsSupported=features.includes('seats-v1');attempts=0;
+       onSeatEvent?.({type:'reset',reason:'reconnect'});
        if(!editTimer&&((mountLook&&mounts[character]==='peacock')||(uniforms&&kit)||(characterLook&&character!==defaultCharacter)))sendLook();
        return
     }
     if(op==='list'){
        capacity=Number.isInteger(b)&&b>0?b:null;
        const present=new Set(a.map(r=>r[0]));
-       for(const key of people.keys())if(!present.has(key)){people.delete(key);muted.delete(key);remove(key)}
+       for(const key of people.keys())if(!present.has(key)){
+          const hadSeat=clearSeatOccupancy(key);
+          people.delete(key);muted.delete(key);remove(key);
+          if(hadSeat)onSeatEvent?.({type:'stood',uid:key,isSelf:false})
+       }
        for(const [key,n,k] of a){
           const p=people.get(key)||{};
           p.name=n;p.color=k;p.kit=kits.has(c?.[key])?c[key]:0;p.character=characterId(d?.[key]);
-          p.mount=features[0]?.[key]==='peacock'?'peacock':'broom';people.set(key,p);
+          p.mount=features[0]?.[key]==='peacock'?'peacock':'broom';
+          const occ=playerSeat.get(key);
+          if(occ&&key!==id&&!p.seat){
+             p.seat=occ;p.sitting=true;
+             const resolved=resolveSeatSlot?.(occ.seatId,occ.slotId);
+             if(resolved?.position){
+                p.target??=new T.Vector3();
+                p.target.set(resolved.position[0],resolved.position[1],resolved.position[2]);
+                if(Number.isFinite(resolved.yaw))p.yaw=resolved.yaw
+             }
+          }
+          people.set(key,p);
           if(key===id&&n!==name&&!editTimer){
              name=n;hint('昵称重复，已分配 '+n,true);look()
           }
@@ -309,8 +429,8 @@ export function startLive(scene,walking,getPlayer,refresh,halt,canvas,setActionC
        setTimeout(refresh,2650);refresh()
     }
  }
- function disconnect(){
-    const old=ws;ws=null;old?.close();clear();status(enabled?'连接中':'单机')
+ function disconnect(reason='disconnect'){
+    const old=ws;ws=null;old?.close();clear(reason);status(enabled?'连接中':'单机')
  }
  function connect(){
     if(preview||!enabled||paused||!walking()||ws||Date.now()<retry)return;
@@ -325,7 +445,7 @@ export function startLive(scene,walking,getPlayer,refresh,halt,canvas,setActionC
     s.onmessage=e=>{if(ws===s)receive(e.data)};
     s.onclose=e=>{
        clearTimeout(timer);if(ws!==s)return;
-       ws=null;clear();
+       ws=null;clear('disconnect');
        const full=e.code===4013;
        if(e.code===4003){enabled=false;status('暂不可加入');return}
        status(full?'满员 · 单机':'单机 · 待重连');
@@ -334,37 +454,50 @@ export function startLive(scene,walking,getPlayer,refresh,halt,canvas,setActionC
  }
  $('mode').onclick=()=>{
     enabled=!enabled;save();retry=0;attempts=0;
-    disconnect();if(enabled)connect()
+    disconnect('mode');if(enabled)connect()
  };
- window.addEventListener('pagehide',()=>{paused=true;disconnect()});
+ window.addEventListener('pagehide',()=>{
+    if(id&&seatsSupported&&(playerSeat.has(id)||getPlayer()?.m.sitting))send('stand');
+    paused=true;disconnect('disconnect')
+ });
  window.addEventListener('pageshow',()=>{paused=false});
+ document.addEventListener('visibilitychange',()=>{if(document.hidden)stopSitTimer()});
  look();status(preview?'换装':enabled?'连接中':'单机');roster();
  if(!preview)setInterval(()=>{
     if(!walking()||paused||document.getElementById('rotateTip')?.hidden===false){
-       if(ws)disconnect();
+       if(ws)disconnect('disconnect');
        if(!card.hidden)tab();
        return
     }
     connect();
     sendPose()
  },100);
- function sendPose(){
-    if(!id||!walking()||Date.now()-lastAt<60)return;
+ function sendPose(force=false){
+    if(!id||!walking()||(!force&&Date.now()-lastAt<60))return;
     const {root,m,laughSince}=getPlayer();
     // Let the room receive a pending character change before its voice flag.
     if(laughSince!=null&&editTimer&&characterLook&&people.get(id)?.character!==character)return;
-    const flags=m.riding?(brooms?9:1):poseFlags&&laughSince!=null?2:(m.air?1:0)|(field?.charging()?4:0);
-    const pose=[...root.position.toArray().map(x=>Math.round(x*50)),Math.round(T.MathUtils.euclideanModulo(root.rotation.y+Math.PI,Math.PI*2)*1000-Math.PI*1000),flags];
+    const sitting=!!m.sitting;
+    // SITTING (16) is strictly server-authoritative; never set bit 16 client-side.
+    const flags=sitting?(poseFlags&&laughSince!=null?2:0):m.riding?(brooms?9:1):poseFlags&&laughSince!=null?2:(m.air?1:0)|(field?.charging()?4:0);
+    const mySeat=sitting?playerSeat.get(id):null;
+    const resolved=mySeat?resolveSeatSlot?.(mySeat.seatId,mySeat.slotId):null;
+    const px=resolved?.position?resolved.position[0]:root.position.x;
+    const py=resolved?.position?resolved.position[1]:root.position.y;
+    const pz=resolved?.position?resolved.position[2]:root.position.z;
+    const rawYaw=resolved&&Number.isFinite(resolved.yaw)?resolved.yaw:root.rotation.y;
+    const yawInt=T.MathUtils.clamp(Math.round(T.MathUtils.euclideanModulo(rawYaw+Math.PI,Math.PI*2)*1000-Math.PI*1000),-3142,3142);
+    const pose=[Math.round(px*50),Math.round(py*50),Math.round(pz*50),yawInt,flags];
     const key=pose.join(',');
     // Two quick warps can land in the relay's 1 s teleport cooldown. Retry
     // while the local pitch subscription and our position disagree.
-    const {x,y,z}=root.position;
-    const awaitingField=field&&field.active()!==(Math.hypot(x-46,z-200)<100&&y>=-2&&y<=25);
+    const awaitingField=field&&field.active()!==(Math.hypot(px-46,pz-200)<100&&py>=-2&&py<=25);
     if(key!==last||Date.now()-lastAt>(awaitingField?350:3000)){
        if(send(poseFlags?'pose':'move',...pose)){last=key;lastAt=Date.now()}
     }
  }
- let then=0,wingTimer=0;
+ let then=0,wingTimer=0,sitIdleTimer=0;
+ const tmpDest=new T.Vector3();
  draw.applyLocalLook=()=>{
     const player=getPlayer();
     if(player&&(localCharacter!==character||localTint!==color||localKit!==kit)){
@@ -376,6 +509,20 @@ export function startLive(scene,walking,getPlayer,refresh,halt,canvas,setActionC
  draw.cancelKick=()=>field?.cancel();
  draw.kickPose=()=>field?.pose();
  draw.onPitch=()=>field?.active();
+ draw.sit=(seatId,slotId)=>{
+    if(!id||!seatsSupported||ws?.readyState!==1)return false;
+    sendPose(true);
+    return slotId==null?send('sit',seatId):send('sit',seatId,slotId)
+ };
+ draw.stand=()=>{
+    if(!id||!seatsSupported||ws?.readyState!==1)return false;
+    return send('stand')
+ };
+ draw.isOnlineMode=()=>enabled;
+ draw.isConnected=()=>!!(ws?.readyState===1&&id);
+ draw.seatsSupported=()=>seatsSupported;
+ draw.isSlotOccupied=(seatId,slotId)=>seatSlots.has(slotKey(seatId,slotId));
+ draw.getSeatOccupancy=()=>seatSlots;
  return draw;
  // Only arrange coincident arrivals in the viewfinder. Check the path
  // at foot and body height so the second row cannot cross a hedge or wall.
@@ -402,7 +549,7 @@ export function startLive(scene,walking,getPlayer,refresh,halt,canvas,setActionC
     const here=walking()?player.root.position:null;
     nearby.mix(people,muted,id,here?player:null,now);
     field?.draw(here,now,dt,night);
-    for(const o of characters.values())o.group.visible=false;
+    for(const o of characters.values()){o.wasVisible=o.group.visible;o.group.visible=false}
     if(!here||photo?.hideOthers){crowd?.hide();return}
     const lens=photo?.camera??player.camera;
     frustum.setFromProjectionMatrix(projection.multiplyMatrices(lens.projectionMatrix,lens.matrixWorldInverse));
@@ -415,25 +562,26 @@ export function startLive(scene,walking,getPlayer,refresh,halt,canvas,setActionC
        p.metric=p.target.distanceToSquared(here);
        p.stroke=p.kick&&!muted.has(k)?p.kick.sample(now):null;
        if(onPitch){
-          // Keep players contesting a ball visible even in front of a crowd.
+          // Keep players contesting a ball or seated nearby rendered in detail.
           let ballDist=Infinity;
           for(const b of field.balls())if(!b.wait)ballDist=Math.min(ballDist,p.target.distanceToSquared(b.pos));
           if(ballDist<36)p.metric=Math.min(p.metric,4+ballDist+p.metric*.008);
           if(p.stroke&&p.metric<22*22)p.metric*=.12;
+          if(p.sitting&&p.metric<36*36)p.metric*=.15;
           if(characters.get(k)?.detailed)p.metric*=.86
        }
        near.push([k,p])
     }
     near.sort((a,b)=>a[1].metric-b[1].metric);
     near.length=Math.min(near.length,onPitch?crowd.limit:15);
-    if(!wingTimer&&!document.hidden&&near.some(([,p])=>p.riding&&p.mount==='peacock')){
+    if(!wingTimer&&!document.hidden&&near.some(([,p])=>p.riding&&!p.sitting&&p.mount==='peacock')){
        wingTimer=setTimeout(()=>{wingTimer=0;if(!document.hidden)refresh(false)},33)
     }
     const places=[];
-    let slot=0,rank=0,created=0;
+    let slot=0,rank=0,created=0,hasSeatedIdle=false;
     for(const [key,p] of near){
        let o=characters.get(key);
-       const detailed=!onPitch||(rank++<crowd.detailed&&p.metric<22*22);
+       const detailed=!onPitch||(p.sitting&&p.metric<45*45)||(rank++<crowd.detailed&&p.metric<22*22);
        if(o)o.detailed=detailed;
        if(onPitch){
           const d=p.smooth?.distanceTo(p.target)??Infinity;
@@ -444,9 +592,9 @@ export function startLive(scene,walking,getPlayer,refresh,halt,canvas,setActionC
              const angle=p.yaw-p.facing;
              p.facing+=Math.atan2(Math.sin(angle),Math.cos(angle))*f;
              p.smooth.lerp(p.target,f);
-             p.stride=T.MathUtils.lerp(p.stride,d>.04&&!p.air?1:0,f);
-             p.step+=dt*12*p.stride;
-             if(d>.01||p.stride>.04||Math.abs(Math.sin(angle))>.015)refresh()
+             p.stride=p.sitting?0:T.MathUtils.lerp(p.stride,d>.04&&!p.air?1:0,f);
+             if(!p.sitting)p.step+=dt*12*p.stride;
+             if(!p.sitting&&(d>.01||p.stride>.04||Math.abs(Math.sin(angle))>.015))refresh()
           }
           p.lastDraw=now;
           if(!detailed||(!o&&created>=1)){
@@ -455,15 +603,20 @@ export function startLive(scene,walking,getPlayer,refresh,halt,canvas,setActionC
              continue
           }
        }
+       const seatSlot=p.sitting&&p.seat?resolveSeatSlot?.(p.seat.seatId,p.seat.slotId):null;
+       const targetYaw=seatSlot&&Number.isFinite(seatSlot.yaw)?seatSlot.yaw:p.yaw;
+       if(seatSlot?.position)tmpDest.set(seatSlot.position[0],seatSlot.position[1],seatSlot.position[2]);
+       else tmpDest.copy(p.target);
        if(!o){
           created++;
           const group=new T.Group(),actor=createAvatar(true,p.character),label=badge();
           group.add(actor.root,label.sprite);scene.add(group);
-          group.position.copy(p.target);group.rotation.y=p.yaw;
-          o={group,actor,label,phase:0,pace:0,detailed};characters.set(key,o)
+          group.position.copy(tmpDest);group.rotation.y=targetYaw;
+          o={group,actor,label,phase:0,pace:0,detailed,wasVisible:false,sit:sitMotion({seed:key*1.37})};
+          characters.set(key,o)
        }
        const {group,actor,label}=o;
-       if(onPitch&&(!o.lastDraw||now-o.lastDraw>100)){
+       if(onPitch&&!p.sitting&&(!o.lastDraw||now-o.lastDraw>100)){
           group.position.copy(p.smooth);group.rotation.y=p.facing
        }
        group.visible=true;
@@ -472,17 +625,31 @@ export function startLive(scene,walking,getPlayer,refresh,halt,canvas,setActionC
           applyLook(actor,p.character,p.color,p.kit);o.character=p.character;o.color=p.color;o.kit=p.kit
        }
        if(o.night!==night){actor.light(night);o.night=night}
-       const distance=p.target.distanceTo(here);
-       const dest=p.target.clone();
-       // Fan out overlapping arrivals visually without changing anyone's physics.
-       if(photo&&distance<.68&&!p.air&&!p.riding){
+       if(!o.wasVisible){
+          if(p.sitting){
+             group.position.copy(tmpDest);group.rotation.y=targetYaw;
+             o.sit.enter(now,{instant:true,seed:key*1.37})
+          }else if(o.sit.active){
+             o.sit.reset()
+          }
+       }else if(p.sitting&&!o.sit.seated&&o.sit.state!=='entering'){
+          o.sit.enter(now,{seed:key*1.37})
+       }else if(!p.sitting&&(o.sit.seated||o.sit.state==='entering')){
+          o.sit.exit(now)
+       }
+       const distance=tmpDest.distanceTo(here);
+       // Fan out overlapping standing arrivals visually without changing physics.
+       // Seated players stay locked to their exact bench slots (never spread or lined up).
+       if(p.sitting||o.sit.active){
+          o.offset=null;o.spot=null
+       }else if(photo&&distance<.68&&!p.air&&!p.riding){
           const i=slot++;
           if(o.session!==photo.session||o.slot!==i||!o.spot||o.origin.distanceToSquared(here)>.01){
              o.session=photo.session;o.slot=i;o.origin=here.clone();o.offset=null;
              o.spot=photoSpot(player.world,here,player.camera.rotation.y,i,places);
              group.position.copy(here).add(o.spot)
           }else places.push(here.clone().add(o.spot));
-          dest.copy(here).add(o.spot)
+          tmpDest.copy(here).add(o.spot)
        }else if(distance<.68){
           const i=slot++;
           const bird=p.riding&&p.mount==='peacock';
@@ -493,24 +660,32 @@ export function startLive(scene,walking,getPlayer,refresh,halt,canvas,setActionC
                   new T.Vector3((i%2?-1:1)*(.76+0.68*Math.floor(i%6/2)),0,-.7-Math.floor(i/6)))
                   .applyAxisAngle(new T.Vector3(0,1,0),player.camera.rotation.y)
           }
-          dest.add(o.offset)
+          tmpDest.add(o.offset)
        }else o.offset=null;
-       const d=group.position.distanceTo(dest),dy=p.yaw-group.rotation.y;
+       const d=group.position.distanceTo(tmpDest),dy=targetYaw-group.rotation.y;
        const angle=Math.atan2(Math.sin(dy),Math.cos(dy));
        const step=1-Math.exp(-dt*19);
-       if(d>4||d<.009)group.position.copy(dest);else group.position.lerp(dest,step);
+       if(d>4||d<.009)group.position.copy(tmpDest);else group.position.lerp(tmpDest,step);
        group.rotation.y+=angle*step;
-       o.pace=T.MathUtils.lerp(o.pace,d>.04&&!p.air?1:0,step);o.phase+=dt*12*o.pace;
+       o.pace=p.sitting?0:T.MathUtils.lerp(o.pace,d>.04&&!p.air?1:0,step);
+       if(!p.sitting)o.phase+=dt*12*o.pace;
+       const sit=o.sit.sample(now),seatedActive=!!sit;
        const laughing=p.laughSince&&!muted.has(key);
-       const ride=p.riding?{mount:p.mount,night,time:now/1000+key*.173,speed:Math.min(1,d*.48),bank:-.3*Math.sin(angle),
-          pitch:T.MathUtils.clamp((group.position.y-dest.y)*.26,-.28,.28)}:null;
-       actor.pose(o.phase,laughing?0:o.pace,0,p.air,0,0,0,laughing?(now-p.laughSince)/1000:-1,p.stroke,ride);
-       if(laughing||p.stroke||d>.009||Math.abs(angle)>.015||o.pace>.04)refresh();
+       const ride=!seatedActive&&p.riding?{mount:p.mount,night,time:now/1000+key*.173,speed:Math.min(1,d*.48),bank:-.3*Math.sin(angle),
+          pitch:T.MathUtils.clamp((group.position.y-tmpDest.y)*.26,-.28,.28)}:null;
+       actor.pose(o.phase,laughing||seatedActive?0:o.pace,0,seatedActive?false:p.air,0,0,0,laughing?(now-p.laughSince)/1000:-1,seatedActive?null:p.stroke,ride,sit);
+       if(laughing||p.stroke||sit?.transitioning||d>.009||Math.abs(angle)>.015||o.pace>.04)refresh();
+       else if(sit?.seated)hasSeatedIdle=true;
+       const sitW=sit?.weight||0;
+       label.sprite.position.y=sitW>0?T.MathUtils.lerp(1.59,actor.sitMetrics.seatedLabelHeight,sitW):1.59;
        const emoji=laughing?(p.character==='niulai'?'📣':'😂'):now<p.until?p.emoji:'';
        const tag=p.name+'/'+p.color+emoji;
        if(tag!==o.tag){label.draw(p.name,p.color,emoji);o.tag=tag}
        label.sprite.visible=!photo?.hideIds&&distance<36;
        label.sprite.scale.set(1.5,.235,1).multiplyScalar(Math.max(1,distance/5.5))
+    }
+    if(hasSeatedIdle&&!sitIdleTimer&&!document.hidden&&!photo){
+       sitIdleTimer=setTimeout(()=>{sitIdleTimer=0;if(!document.hidden)refresh(false)},SIT_DEFAULTS.idleTickMs)
     }
     if(onPitch){
        crowd.finish();

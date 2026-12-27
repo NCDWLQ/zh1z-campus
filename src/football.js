@@ -127,7 +127,8 @@ export function football(scene,getPlayer,send,refresh,canvas){
     else announce((who||'比赛球')+'  攻入'+(goal?'南':'北')+'球门！')
  }
  function eligible(){
-    return ready&&!getPlayer()?.m.riding&&!hud.hidden&&!document.hidden&&!document.querySelector('dialog[open],#liveCard:not([hidden]),#touchMenu:not([hidden]),#tourBox:not([hidden]),input:focus,textarea:focus,select:focus,[contenteditable]:focus')
+    const player=getPlayer();
+    return ready&&!player?.m.riding&&!player?.m.sitting&&!hud.hidden&&!document.hidden&&!document.querySelector('dialog[open],#liveCard:not([hidden]),#touchMenu:not([hidden]),#tourBox:not([hidden]),input:focus,textarea:focus,select:focus,[contenteditable]:focus')
  }
  function begin(source){
     if(charge||!eligible())return;
@@ -204,9 +205,10 @@ export function football(scene,getPlayer,send,refresh,canvas){
        if(distance>.004||(age<.115&&vel.lengthSq()>0))rolling=true
     }
     if(!hud.hidden){
+       const seated=!!getPlayer()?.m.sitting;
        if(charge&&(!eligible()||getPlayer().laughSince!=null))cancel();
        const ball=charge?.ball||near||balls.reduce((a,b)=>a.pos.distanceToSquared(here)<b.pos.distanceToSquared(here)?a:b);
-       if(near){
+       if(near&&!seated){
           guide.visible=true;guide.position.set(near.pos.x,.327,near.pos.z);
           getPlayer().camera.getWorldDirection(aim);
           guide.rotation.y=Math.atan2(-aim.x,-aim.z);
@@ -223,7 +225,7 @@ export function football(scene,getPlayer,send,refresh,canvas){
        text(info,ball.wait?'即将复位':bearing+names[ball.i]+(near?'':' · '+d+' m'));
        text(tip,charge?'松开射门':onPhone()?'按住蓄力':document.pointerLockElement===canvas?'按住左键蓄力':'按住 Q 蓄力 · 抬镜挑射');
        if(charge)bar.style.transform='scaleX('+kickPower(now-charge.at)+')';
-       button.classList.toggle('ready',!!near)
+       button.classList.toggle('ready',!!near&&!seated)
     }
     if(rolling||charge)refresh()
  }

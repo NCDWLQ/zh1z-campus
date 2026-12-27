@@ -13,7 +13,8 @@ import {phoneControls} from './mobile.js';
 import {mouseLook} from './mouse-look.js';
 import {instantCamera} from './instant.js';
 import {laughControl} from './laugh-control.js';
-let drawLive,mobile;
+import {createSeats} from './seats.js';
+let drawLive,mobile,seats;
 import {surfaces} from './surfaces.js';
 import playerConfig from './player.json';
 import {mapSpec,toWorld,toMap} from './campus-data.js';
@@ -121,7 +122,7 @@ if(recoveryURL.searchParams.has('recoverWater')){
 const graphics=graphicsRecovery(webgl,{
  water:waterMode,
  pause(){
-    halt();photo.pause();quality.pause();cancelWaterFrame();
+    halt();seats?.pauseTimers();photo.pause();quality.pause();cancelWaterFrame();
     // Release the old renderer’s event listeners for objects that can be
     // resized, replaced or removed after recovery. Keep their CPU data.
     const owned=new Set();
@@ -147,7 +148,7 @@ const graphics=graphicsRecovery(webgl,{
     if(!visibleSet||inLayout)return;
     if(photo.active)photo.layout();
     redraw();
-    if(visit&&(visit.guide||player.settling())&&el('liveCard')?.hidden!==false)startMoving()
+    if(visit&&(visit.guide||player.settling()||seats?.isTransitioning())&&el('liveCard')?.hidden!==false)startMoving()
  }
 });
 waterMode.onchange=()=>{
@@ -264,8 +265,11 @@ function redraw(moving=false){
  sky.visible=camera===fly;scene.fog=sky.visible?mist:null;
  drawLive?.applyLocalLook();
  if(visit)player.world.setTrees(trees);
- const kick=visit&&!player.m.riding&&drawLive?.kickPose();
- const follow=visit?player.view(visit,fly,night,player.laughSince,drawLive?.onPitch(),kick,mountName,levelFor(quality.light)):camera;
+ const sitNow=performance.now();
+ const sitVisual=visit?seats?.sampleVisual(sitNow):null;
+ if(visit)seats?.updateNearby(sitNow);
+ const kick=visit&&!player.m.riding&&!player.m.sitting&&drawLive?.kickPose();
+ const follow=visit?player.view(visit,fly,night,player.laughSince,drawLive?.onPitch(),kick,mountName,levelFor(quality.light),sitVisual):camera;
  const lens=photo.active?photo.camera:follow;
  if(photo.active){
     player.root.visible=!photo.hideSelf;
@@ -278,7 +282,8 @@ function redraw(moving=false){
        mode.textContent=next;
        mode.title='切换至'+next+' (C)'
     }
-    if(player.cameraMoving||player.laughSince!=null||kick)scheduleView()
+    if(player.cameraMoving||player.laughSince!=null||kick||sitVisual?.transitioning)scheduleView();
+    else if(sitVisual?.pose?.seated&&!photo.active&&!document.hidden)seats?.scheduleIdle()
  }
  lens.updateMatrixWorld();
  sampleQuality(lens,moving);
@@ -643,8 +648,8 @@ const photo=instantCamera(webgl,scene,{
    if(!visit||el('cover')||document.querySelector('dialog[open]'))return;
    mobile?.close();
    if(visit.guide)manualTakeover();
-   halt();
-   if(player.settling())startMoving();
+   halt();seats?.pauseTimers();
+   if(player.settling()||seats?.isTransitioning())startMoving();
    return player
  },
  redraw,scheduleView
@@ -949,6 +954,7 @@ quickStop('archTop','三拱门顶上',()=>{
 });
 let lastJump=mapSpec.defaultSpawn;
 function teleport(id,remember=true){
+ seats?.leave({immediate:true,skipMove:true});
  if(!jumps.has(id))id=mapSpec.defaultSpawn;
  if(remember)lastJump=id;
  jumps.get(id)();
@@ -968,7 +974,9 @@ function stopInside(points,r){
  points[points.length-1]=walk.pt(entry,0,-1.05)
 }
 function campusGuide(){
- const w=visit;if(!w||player.m.air)return;
+ const w=visit;if(!w)return;
+ if(seats?.isSeatedOrEntering())seats.leave({immediate:true,skipMove:false});
+ if(player.m.air)return;
  w.bridgeDemo=null;
  if(w.guide)manualTakeover();
  const t=stops.get(dest.value),c=t.k?(w.core?.k===t.k&&Number(toLevel.value)<w.core.n?w.core:t):null;
@@ -1118,9 +1126,11 @@ function walkHud(){
 }
 function endWalk(){
  if(!visit)return;
+ seats?.leave({immediate:true,skipMove:true});
  photo.close(false);
  mobile?.close();
  broomUI(false);player.reset();showNav(false);toggle('fastWalk',false);document.body.classList.remove('outdoors');halt();visit=null;document.body.classList.remove('walking');groundHeight=grade();
+ seats?.syncUI();
  fly.fov=59;fly.updateProjectionMatrix();
  el('flightBar').querySelector('span').textContent='WASD 移动　 Q 降 / E 升　 Shift 加速　 拖动转向　 Esc 退出'
 }
@@ -1158,7 +1168,9 @@ function viewWalk(p,dt){
  fly.quaternion.copy(q).slerp(targetQ,1-Math.exp(-dt*9))
 }
 function autoWalk(action){
- const w=visit,c=w.core;if(w.guide||player.m.air)return;
+ const w=visit,c=w.core;if(w.guide)return;
+ if(seats?.isSeatedOrEntering())seats.leave({immediate:true,skipMove:false});
+ if(player.m.air)return;
  if(!c){
     const trip=shopNext(w);
     if(trip){
@@ -1277,11 +1289,12 @@ function toggleBroom(){
  laughter.release();drawLive?.cancelKick?.();
  held.delete('KeyE');held.delete('Space');
  if(on){
+    if(seats?.isActive())seats.leave({immediate:true,skipMove:false});
     manualTakeover();contextFor(null);
     if(player.first)player.toggleView();
     fly.rotation.x=walk.clamp(fly.rotation.x,-.55,.22)
  }else mobile?.reset();
- player.motor.ride(on);broomUI(on);
+ player.motor.ride(on);broomUI(on);seats?.syncUI();
  walkHud();redraw();startMoving()
 }
 el('broom').onclick=()=>{el('broom').blur();toggleBroom()};
@@ -1298,7 +1311,11 @@ const laughter=laughControl(
     scheduleView()
  });
 function jump(){
- if(!visit||player.m.air)return;
+ if(!visit)return;
+ if(seats?.isSeatedOrEntering()||seats?.state==='exiting'){
+    laughter.release();seats.standUp({chain:'jump'});return
+ }
+ if(player.m.air)return;
  laughter.release();
  manualTakeover();player.jump();startMoving()
 }
@@ -1437,6 +1454,20 @@ function tick(now){
  if(stick?.y)delta.y=stick.y;
  if(visit){
    delta.y=0;
+   seats?.step(now);
+   if(seats?.isSeatedOrEntering()){
+     const keyMove=pressed('KeyW','KeyS','KeyA','KeyD','ArrowUp','ArrowDown','ArrowLeft','ArrowRight')>0;
+     const moveInput=(analog&&stick.power>.15)||keyMove;
+     if(moveInput){
+       seats.standUp({chain:'move'})
+     }else{
+       if(seats.isTransitioning()){
+         redraw(true);
+         if(visit&&!raf)raf=requestAnimationFrame(tick)
+       }
+       return
+     }
+   }
    if(player.m.riding){
      player.m.clearance=mountName==='peacock'?1.12:.08;
      const power=analog?stick.power:1;
@@ -1458,7 +1489,8 @@ function tick(now){
      moveVisitor(delta,dt)
    }else if(visit.guide)guided(dt);
    else if(player.settling())moveVisitor(delta,dt);
-   if(visit&&!raf&&(analog||visit.guide||player.settling()||movement.some(k=>held.has(k))||pad.size))raf=requestAnimationFrame(tick)
+   else if(seats?.isTransitioning())redraw(true);
+   if(visit&&!raf&&(analog||visit.guide||player.settling()||seats?.isTransitioning()||movement.some(k=>held.has(k))||pad.size))raf=requestAnimationFrame(tick)
    return
  }
  if(delta.lengthSq()){
@@ -1471,16 +1503,23 @@ function tick(now){
 function startMoving(){if(!graphics.paused&&!raf){last=performance.now();raf=requestAnimationFrame(tick)}}
 el('fly').onclick=()=>setFlying(camera!==fly);
 window.addEventListener('blur',halt);
-window.addEventListener('focus',()=>{if(visit&&(visit.guide||player.settling()))startMoving()});
+window.addEventListener('focus',()=>{if(visit&&(visit.guide||player.settling()||seats?.isTransitioning()))startMoving()});
 document.addEventListener('visibilitychange',()=>{
- halt();cancelWaterFrame();quality.pause();
+ halt();seats?.pauseTimers();cancelWaterFrame();quality.pause();
  if(!document.hidden){
     quality.resize();scheduleView(false);
-    if(visit&&(visit.guide||player.settling())&&el('liveCard')?.hidden!==false)startMoving()
+    if(visit&&(visit.guide||player.settling()||seats?.isTransitioning())&&el('liveCard')?.hidden!==false)startMoving();
+    if(visit&&seats?.isSeated())seats.scheduleIdle()
  }
 });
 window.addEventListener('keydown',e=>{
  if(!model||e.ctrlKey||e.altKey||e.metaKey||e.target.closest?.('input,textarea,select,[contenteditable]')||e.isComposing)return;
+ if(visit&&e.code==='KeyG'&&!e.repeat){
+    if(!document.querySelector('dialog[open],#liveCard:not([hidden]),#touchMenu:not([hidden])')&&!el('cover')&&el('rotateTip')?.hidden!==false){
+       e.preventDefault();seats?.toggle()
+    }
+    return
+ }
  if(visit&&e.code==='KeyI'&&!e.repeat){e.preventDefault();photo.open();return}
  if(visit&&player.m.riding&&(e.code==='Space'||e.code==='KeyE')){
     e.preventDefault();held.add(e.code);startMoving();return
@@ -1532,7 +1571,7 @@ canvas.addEventListener('pointermove',e=>{
 });
 function rotateView(dx,dy){
  if(camera!==fly)return;
- if(visit&&(visit.guide||visit.place!=='手动步行'))manualTakeover();
+ if(visit&&!seats?.isSeatedOrEntering()&&(visit.guide||visit.place!=='手动步行'))manualTakeover();
  noteTurn(Math.hypot(dx,dy)*.004);
  fly.rotation.y-=dx*.004;
  fly.rotation.x=T.MathUtils.clamp(fly.rotation.x-dy*.004,-Math.PI/2+.001,Math.PI/2-.001);
@@ -1983,17 +2022,24 @@ async function start(){
     if(visit&&(location.hash==='#frog'||(!location.hash&&document.body.dataset.start==='frog'))){turnCamera();fly.rotation.y+=.42;redraw()}
  }
  clearTimeout(slowTimer);el('cover').remove()
+ seats=createSeats({
+    scene,getPlayer:()=>player,getVisit:()=>visit,getFly:()=>fly,getLive:()=>drawLive,getPhoto:()=>photo,getMobile:()=>mobile,
+    scheduleView,redraw,startMoving,manualTakeover,walkPosition,walkHud,contextFor,selectWalk
+ });
  if(document.body.dataset.live==='preview'||(document.body.dataset.live==='2'&&/^https?:$/.test(location.protocol))){
     drawLive=startLive(scene,()=>!!visit,()=>player,scheduleView,tab=>{
        // Keep the original mid-air pause for chat. Only the wardrobe
        // needs the mounted pose to keep animating during a costume change.
        halt();if(tab==='look'&&visit&&player.m.riding)startMoving()
-    },canvas,laughter.setCharacter,setMount)
+    },canvas,laughter.setCharacter,setMount,{
+       resolveSeatSlot:seats.resolveSeatSlot,
+       onSeatEvent:seats.onSeatEvent
+    })
  }
  if(matchMedia('(pointer:coarse)').matches||/Android|iPhone|iPad|iPod/i.test(navigator.userAgent)){
     mobile=phoneControls({
-       canvas,start:startMoving,jump,stop(){
-          halt();if(visit&&(visit.guide||player.settling()))startMoving()
+       canvas,start:startMoving,jump,sit:()=>seats?.toggle(),stop(){
+          halt();if(visit&&(visit.guide||player.settling()||seats?.isTransitioning()))startMoving()
        },closeNav:()=>showNav(false),
        look(dx,dy){
           if(visit?.guide)manualTakeover();
@@ -2010,6 +2056,8 @@ async function start(){
     });
     if(visit){showNav(false);walkHud()}
  }
+ seats.updateNearby(performance.now(),true);
+ seats.syncUI()
 }
 const slowTimer=setTimeout(()=>{
  if(cover.isConnected&&el('retry').textContent!=='继续下载')el('loadHelp').hidden=false
