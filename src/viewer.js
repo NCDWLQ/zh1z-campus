@@ -473,7 +473,7 @@ function sliceFloor(){
  const cores=walk.cores.filter(w=>w.name===chosenWing);
  const stair=cores[0];
  el('slice').querySelector('strong').textContent=stair.dorm?'宿舍剖视':'教学楼剖视';
- const storeys=Array.from({length:stair.n},(_,i)=>i+1);
+ const storeys=Array.from({length:Math.max(...cores.map(c=>c.n))},(_,i)=>i+1);
  if(!storeys.includes(chosenLevel))chosenLevel=storeys[0];
  wingPicker.value=chosenWing;levelPicker.replaceChildren(...storeys.map(i=>new Option(i+' 层',i)));
  levelPicker.value=String(chosenLevel);
@@ -681,7 +681,7 @@ stopGroup('图书馆、体育馆与天文台',mainWings.filter(isVenue).map(c=>[
 stopGroup('登顶楼梯',mainWings.filter(c=>c.facility==='roof').map(c=>['b'+c.k,c.name,c]));
 stopGroup('饭堂',mainWings.filter(c=>c.facility==='hall').map(c=>['b'+c.k,c.name,c]));
 function destination(k){
- const c=mainWings.find(c=>c.k===k);
+ const c=walk.cores.find(c=>c.k===k&&c.primary)||mainWings.find(c=>c.k===k);
  return ['b'+k,c.name,c]
 }
 const sharedDorm=mainWings.find(c=>c.k===32);
@@ -737,10 +737,14 @@ function destinationOptions(reset=true){
     if(c.k===32&&girlsWing(r.centre[1])!==(south?girlsSouth:girlsNorth))return;
     options.push(new Option(r.title||roomTitle(r)+' '+(i+1)+(r.gateRoom?' · 门楼':' · 示意'),'bay'+i))
  });
+ const tower=layout.towers?.[c.k]?.levels[level];
+ if(tower)options.push(new Option(tower.label,'towerRoom'));
  if(c.restBay?.eastRoom)options.push(new Option('东端小黑屋','eastRoom'));
  if(c.k===29&&level===4)options.push(new Option('观景露台','terrace'));
  if(walk.washes[c.wc]?.courtWash)for(const [key,label] of Object.entries(walk.bathStops))options.push(new Option(label,key));
- toPlace.replaceChildren(...options,new Option('楼梯口',''),new Option('洗手区','wash'))
+ options.push(new Option('楼梯口',''));
+ if(level<walk.washes[c.wc]?.n)options.push(new Option('洗手区','wash'));
+ toPlace.replaceChildren(...options)
 }
 dest.onchange=()=>{destinationOptions();drawMap(true)};
 toLevel.onchange=()=>destinationOptions(false);
@@ -814,7 +818,7 @@ function contextFor(c){
 // through selectWalk to reset the active stair, camera, controls and route.
 const jumpList=el('warp'),jumps=new Map();
 // The full set of bookmarked starts remains addressable through #walk=...
-// Keep the shared bookmarks and add Web-only stops after them.
+// The offline map review page keeps its full set of inspection points.
 function registerStart(id,run){jumps.set(id,run)}
 function startAt(p,look,label,target,gate=false){
  selectWalk(homeIndex);
@@ -830,11 +834,11 @@ for(const [id,start] of starts){
     if(kind==='stair')return selectWalk(core);
     selectWalk(core,level-1);
     walkPosition(position);fly.lookAt(point(look));visit.place=label;
-    toLevel.value=String(level-1);destinationOptions(false);toPlace.value='bay0';
+    toLevel.value=String(level-1);destinationOptions(false);toPlace.value=kind==='room'?'bay0':kind==='tower'?'towerRoom':'';
     walkHud();redraw()
  })
 }
-for(const id of [...mapSpec.quick,'libraryWest','ramp','gymNorth','gymEast','gymLower','gym','gymPlaza','courtWall','arches','waterStone','rootStele']){
+if(!publicTour)for(const id of [...mapSpec.quick,'libraryWest','ramp','gymNorth','gymEast','gymLower','gym','gymPlaza','courtWall','arches','waterStone','rootStele','gezhi1','gezhi2','gezhi3','clockWalk','clockDeck','gateStone','archWestPass','archEastPass',...(mapSpec.landings||[]).map(p=>p.id),...(mapSpec.towers||[]).map(p=>p.id)]){
  const item=starts.get(id);
  jumpList.add(new Option(campusName(item.short||item.label),id))
 }
@@ -843,20 +847,18 @@ const penLook=[-23.35,-32.34,2.35];
 if(penStop>=0){
  const {p,name}=outside.places[penStop];
  registerStart('peacock',()=>startAt(p,penLook,name,'p'+penStop));
- jumpList.add(new Option(name,'peacock'))
+ if(!publicTour)jumpList.add(new Option(name,'peacock'))
 }
 const fieldIndex=outside.places.findIndex(p=>p.name==='田径场');
 if(document.body.dataset.sport){
  for(const [id,title,x,z] of [['football','足球场 · 中圈',46,200],['practiceBlue','练习球 · 蓝',18,235],['practiceOrange','练习球 · 橙',74,165]]){
     const dir=z<200?1:-1;
     registerStart(id,()=>startAt([x,-z+dir*1.52,.30],[x,-z-dir*18,1.1],title,'p'+fieldIndex));
-    // Keep the existing practice links, but only list the match ball.
-    if(id==='football')jumpList.add(new Option(title,id))
  }
 }
 function quickStop(id,title,run){
  registerStart(id,run);
- jumpList.add(new Option(title,id))
+ if(!publicTour)jumpList.add(new Option(title,id))
 }
 // Visit points are local preview shortcuts, separate from the six map spawns.
 for(const [id,route] of Object.entries(catStops)){
@@ -947,6 +949,16 @@ quickStop('archTop','三拱门顶上',()=>{
  toLevel.value=String(level);destinationOptions(false);toPlace.value='';
  visit.place=archArrival;walkHud();redraw()
 });
+// Keep the public menu short without removing deep links or navigation targets.
+if(publicTour){
+ const shortcuts=[
+    ['gate','南门'],['plaza','胜券广场'],['atrium','三拱内院'],['lookout','天文台'],
+    ['football','足球场'],['garden','耕读园'],['dining','一饭堂'],['dorm','宿舍区']
+ ];
+ for(const [id,label] of shortcuts){
+    if(jumps.has(id))jumpList.add(new Option(label,id))
+ }
+}
 let lastJump=mapSpec.defaultSpawn;
 function teleport(id,remember=true){
  if(!jumps.has(id))id=mapSpec.defaultSpawn;
@@ -984,9 +996,10 @@ function campusGuide(){
  const end=points.at(-1),prior=points.at(-2);
  let aim=[end[0]+(end[0]-prior[0])*10,end[1]+(end[1]-prior[1])*10,end[2]+eye];
  const building=c?.k===32?dest.selectedOptions[0].text:c?.name;
- const place=c?building+' '+(c.k===17?'':floorText(c,level)+' ')+toPlace.selectedOptions[0].text.split(' · ')[0]:t.name;
+ const place=c?building+' '+(c.k===17?'':floorText(c,level)+' ')+(kind==='towerRoom'?toPlace.selectedOptions[0].text:toPlace.selectedOptions[0].text.split(' · ')[0]):t.name;
  if(c){
     if(isVenue(c))aim=lookAtStop(c,level,kind);
+    else if(kind==='towerRoom')aim=layout.towers[c.k].levels[level].look;
     else if(kind==='gate')aim=[...(c.entryLook||[-46.4,56.53]),end[2]+1.61];
     else if(c.theater&&theaterNames[kind])aim=c.destinations[level][kind][1];
     else if(c.k===219&&c.destinations[level]?.[kind])aim=[...c.destinations[level][kind][1],end[2]+1.57];
@@ -1064,7 +1077,7 @@ function walkHud(){
  el('walkPanel').dataset.motion=busy?'moving':'still';
  const roof=c?.facility==='roof',hall=c?.facility==='hall';
  el('walkFloor').hidden=!!c?.facility;
- el('toWash').hidden=!!roof||c?.k===940||c?.landingOnly===i+1;
+ el('toWash').hidden=i>=walk.washes[c?.wc]?.n||!!roof||c?.k===940||c?.landingOnly===i+1;
  el('toWash').textContent=c?.k===17?'卫生间':c?.k===28?'书架区':hall?'打饭窗口':'洗手区';
  el('goUp').textContent=c?.k===17?'↑ 上看台':'↑ 上一层';
  el('returnStair').textContent=isVenue(c)?'回入口':'回梯口';
@@ -1331,10 +1344,10 @@ function moveVisitor(velocity,dt){
  }
  const link=outside.onGallery(w.core,p);
  if(link)contextFor(link.core);
- else if(w.core?.court&&p[2]>w.core.z+.26){
+ else if((w.core?.court||w.core?.primary||w.core?.westLimits)&&p[2]>w.core.z+.26){
     // Only switch shafts within a landing, never across the open courtyard.
     for(const q of outside.building(w.core).cores){
-       if(p[2]<q.z+(q.start||0)*q.step-.09)continue;
+       if(p[2]<q.z+(q.start||0)*q.step-.09||p[2]>q.z+(q.n-1)*q.step+.25)continue;
        const [u,v]=walk.local(q,p[0],p[1]);
        if(Math.abs(u)<1.63&&v<1.69&&v> -q.back+.36){contextFor(q);break}
     }
@@ -1894,9 +1907,9 @@ async function start(){
        selectWalk(index);
        if(!player.first)player.toggleView();
        const c=visit.core,u=mirror?-1.548:0;
-       walkPosition(walk.pt(c,u,water ? .16 : mirror ? -4.52 : 2.81));
+       walkPosition(walk.pt(c,u,water ? .16 : mirror ? -4.52 : admin ? 1.59 : 2.81));
        fly.lookAt(point(walk.pt(c,u,water?4.52:mirror?-6.303:-2.49,c.z+(water?1.27:mirror?1.12:1.43))));
-       visit.place=water?'饮水平台':mirror?'一楼仪容镜':'横向楼梯';
+       visit.place=water?'饮水平台':mirror?'一楼仪容镜':admin?'纵向折返梯':'横向楼梯';
        walkHud();redraw()
     });
     teleport(revision);return
