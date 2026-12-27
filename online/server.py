@@ -14,19 +14,24 @@ from pathlib import Path
 from websockets.asyncio.server import serve, broadcast
 from websockets.exceptions import ConnectionClosed
 
+from seats import SeatManager, SITTING, DEFAULT_SEATS_PATH
+
 PORT = int(os.getenv("CAMPUS_PORT", "18785"))
 ORIGINS = os.environ["CAMPUS_ORIGINS"].split()
 LIMIT = 256
 CHARACTER_CONFIG = json.loads((Path(__file__).resolve().parents[1] / "src/characters.json").read_text(encoding="utf-8"))
 DEFAULT_CHARACTER = CHARACTER_CONFIG["default"]
 CHARACTERS = frozenset(CHARACTER_CONFIG["choices"])
+SEATS_PATH = Path(os.getenv("CAMPUS_SEATS", str(DEFAULT_SEATS_PATH)))
+seats = SeatManager.from_file(SEATS_PATH, missing_ok=True)
+seat_seen = {}
 pitch = None
 if os.environ.get("CAMPUS_FOOTBALL") == "1":
     from football import Pitch, STEP
     pitch = Pitch()
 players = {}
 peak = full_attempts = 0
-# id, xyz in 2 cm units, yaw in milliradians, flags (air=1, laugh=2, wind-up=4, riding=8 plus air)
+# id, xyz in 2 cm units, yaw in milliradians, flags (air=1, laugh=2, wind-up=4, riding=8 plus air, sitting=16)
 record = struct.Struct("<HhhhhB")
 
 # Optional UTF-8 replacement list, one phrase per line. Never log chat text.
@@ -125,6 +130,43 @@ def roster():
     emit(encode(*packet))
 
 
+def notify_sat(ws, p, seat_id, slot_id):
+    packet = encode("sat", p.uid, seat_id, slot_id)
+    if ws in players:
+        emit(packet, [ws])
+    if not p.pose:
+        return
+    radius = 85 * 50
+    xyz = p.pose[:3]
+    targets = []
+    for other_ws, other_p in list(players.items()):
+        if other_ws is ws or not other_p.pose:
+            continue
+        if math.dist(xyz, other_p.pose[:3]) <= radius:
+            seat_seen.setdefault(other_ws, {})[p.uid] = (seat_id, slot_id)
+            targets.append(other_ws)
+    if targets:
+        emit(packet, targets)
+
+
+def stand_player(ws, p, *, notify_self=True, clear_pose_flag=True):
+    if seats.stand(p.uid) is None:
+        return False
+    if clear_pose_flag and p.pose:
+        p.pose = (*p.pose[:4], p.pose[4] & ~SITTING)
+    packet = encode("stood", p.uid)
+    targets = [ws] if notify_self and ws in players else []
+    for other_ws, known in list(seat_seen.items()):
+        if other_ws is ws or other_ws not in players:
+            continue
+        if p.uid in known:
+            del known[p.uid]
+            targets.append(other_ws)
+    if targets:
+        emit(packet, targets)
+    return True
+
+
 def sync_positions(seen, last):
     """Batch fully visible 20 m cells, using exact distances on the boundary."""
     radius = 85 * 50
@@ -149,6 +191,8 @@ def sync_positions(seen, last):
         groups.append((center, extent, members))
     for ws in seen.keys() - players.keys():
         del seen[ws]
+    for ws in seat_seen.keys() - players.keys():
+        del seat_seen[ws]
     for center, extent, members in groups:
         common, boundary = set(), []
         for other, size, group in groups:
@@ -165,6 +209,24 @@ def sync_positions(seen, last):
             previous = seen.get(ws, set())
             send = visible - previous
             send.update(visible & changed)
+            # Synchronize seat occupancy within the 85 m AOI without per-frame broadcasts.
+            known_seats = seat_seen.get(ws)
+            if seats.player_to_seat or known_seats:
+                if known_seats is None:
+                    known_seats = seat_seen[ws] = {}
+                visible_seated = {}
+                for c in visible:
+                    uid = players[c].uid
+                    occ = seats.get_player_seat(uid)
+                    if occ is not None:
+                        visible_seated[uid] = occ
+                        if known_seats.get(uid) != occ:
+                            emit(encode("sat", uid, occ[0], occ[1]), [ws])
+                            known_seats[uid] = occ
+                for uid in list(known_seats):
+                    if uid not in visible_seated:
+                        del known_seats[uid]
+                        emit(encode("stood", uid), [ws])
             source = packets if players[ws].pose_flags else legacy
             delta = [source[c] for c in send]
             # Departures are handled by the roster. For clients still in the
@@ -228,7 +290,9 @@ def refresh_moderation():
 def move(p, args, now):
     if len(args) != 5 or any(type(i) is not int for i in args):
         raise ValueError()
-    x, y, z, yaw, flags = args
+    x, y, z, yaw, raw_flags = args
+    # SITTING is strictly server-authoritative; never trust a client-supplied bit 16.
+    flags = raw_flags & ~SITTING
     allowed = (0, 1, 2, 4, 5) if p.football else (0, 1, 2)
     if p.pose_flags:
         allowed += (9,)  # Riding is airborne and mutually exclusive with laugh and kick.
@@ -241,13 +305,14 @@ def move(p, args, now):
         budget = min(5, p.credit + 24 * dt)
         if cost > budget:
             if now - p.warped < 1:
-                return
+                return False
             p.warped = now
             p.credit = 5
         else:
             p.credit = budget - cost
-    p.pose = tuple(args)
+    p.pose = (x, y, z, yaw, flags)
     p.moved = now
+    return True
 
 
 def read_message(raw):
@@ -278,7 +343,7 @@ async def handle(ws):
         features = ["football-v1"] if pitch else []
         if conversations:
             features.append("private-v1")
-        emit(encode("self", uid, "pose-v2", "uniform-v1", "outfit-v2", *features, "broom-v1", "characters-v1", "mounts-v1"), [ws])
+        emit(encode("self", uid, "pose-v2", "uniform-v1", "outfit-v2", *features, "broom-v1", "characters-v1", "mounts-v1", "seats-v1"), [ws])
         roster()
         tokens, stamp = 36, time.monotonic()
         p.received = stamp
@@ -292,13 +357,33 @@ async def handle(ws):
             if op in ("move", "pose"):
                 p.pose_flags = op == "pose"
                 old, moved = p.pose, p.moved
-                move(p, args, now)
-                if pitch and p.football and p.moved != moved:
+                accepted = move(p, args, now)
+                if seats.is_seated(p.uid):
+                    if accepted:
+                        if seats.check_seated_move(p.uid, p.pose, now):
+                            p.pose = (*p.pose[:4], p.pose[4] | SITTING)
+                        else:
+                            stand_player(ws, p, clear_pose_flag=False)
+                elif pitch and p.football and accepted:
                     pitch.push(p, old, now-moved)
+            elif op == "sit" and len(args) in (1, 2):
+                seat_id = args[0]
+                slot_id = args[1] if len(args) == 2 else None
+                ok, result = seats.request_sit(p.uid, p.pose, seat_id, slot_id, now)
+                if not ok:
+                    emit(encode("sit_failed", result), [ws])
+                else:
+                    sid, slid = result
+                    p.pose = seats.slot_pose(sid, slid, p.pose[4])
+                    p.moved = now
+                    p.credit = 5
+                    notify_sat(ws, p, sid, slid)
+            elif op == "stand" and not args:
+                stand_player(ws, p)
             elif pitch and op == "football" and not args:
                 p.football = True
             elif pitch and p.football and op == "kick":
-                if pitch.kick(p, args, now):
+                if not seats.is_seated(p.uid) and pitch.kick(p, args, now):
                     emit(encode("strike", p.uid, args[2]), pitch.watchers - {ws})
                 else:
                     emit(encode("miss"), [ws])
@@ -345,7 +430,10 @@ async def handle(ws):
     except (ValueError, asyncio.TimeoutError, ConnectionClosed):
         await ws.close(1008)
     finally:
-        if players.pop(ws, None):
+        departed = players.pop(ws, None)
+        seat_seen.pop(ws, None)
+        if departed:
+            stand_player(ws, departed, notify_self=False)
             if conversations:
                 conversations.disconnect(ws, time.monotonic())
             if pitch:
@@ -359,6 +447,7 @@ async def main():
     global peak, full_attempts
     seen = {}
     last = {}
+    last_seat_version = -1
     report_at = time.monotonic() + 60
     deny = Path(os.environ.get("CAMPUS_DENY", "local/deny.txt"))
     reload_words()
@@ -390,7 +479,7 @@ async def main():
                 now = time.monotonic()
                 for ws, player in players.items():
                     if player.pose and player.pose[4] & 6 and now - player.moved > 5:
-                        player.pose = (*player.pose[:4], player.pose[4] & 1)
+                        player.pose = (*player.pose[:4], player.pose[4] & ~6)
                     if now - player.received >= 35 and not ws.transport.is_closing():
                         asyncio.create_task(ws.close(1008))
             if tick % 30 == 0:
@@ -403,9 +492,11 @@ async def main():
             # WebSocket is ordered and reliable. New connections get the full
             # local set automatically; stationary rooms require no rebroadcast.
             current = {c: p.pose for c, p in players.items()}
-            if current != last:
+            seat_version = seats.version
+            if current != last or seat_version != last_seat_version:
                 sync_positions(seen, last)
                 last = current
+                last_seat_version = seat_version
 
 
 if __name__ == "__main__":
