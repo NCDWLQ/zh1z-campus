@@ -1440,20 +1440,18 @@ function tick(now){
    if(player.m.riding){
      player.m.clearance=mountName==='peacock'?1.12:.08;
      const power=analog?stick.power:1;
-     const boost=analog?T.MathUtils.smoothstep(power,.76,1):Number(shifted());
-     delta.normalize().applyAxisAngle(fly.up,fly.rotation.y).multiplyScalar(power*(10+11*boost));
+     const speed=analog?power*(10+6*mobile.boost(now)):(shifted()?21:10);
+     delta.normalize().applyAxisAngle(fly.up,fly.rotation.y).multiplyScalar(speed);
      delta.y=(stick?.y||pressed('Space')-pressed('KeyE'))*(shifted()?10:6.8);
      moveVisitor(delta,dt)
    }else if(delta.lengthSq()){
      laughter.release();
      if(visit.guide||visit.place!=='手动步行')manualTakeover();
      const inside=!!visit.core;
-     let speed=player.motor.speed(inside,shifted());
-     if(analog){
-       // Leave most of the thumb travel for fine control on stairs and at doors.
-       const run=T.MathUtils.smoothstep(stick.power,.75,1);
-       speed=T.MathUtils.lerp(speed,player.motor.speed(inside,true),run)*Math.min(1,stick.power/.7)
-     }
+     // Reserve most of the stick travel for doors and stairs. Only touch has a run cap.
+     const speed=analog
+       ?T.MathUtils.lerp(player.motor.speed(inside,false),inside?5:10,mobile.boost(now))*Math.min(1,stick.power/.8)
+       :player.motor.speed(inside,shifted());
      delta.normalize().applyAxisAngle(fly.up,fly.rotation.y).multiplyScalar(speed);
      moveVisitor(delta,dt)
    }else if(visit.guide)guided(dt);
